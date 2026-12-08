@@ -1,0 +1,8 @@
+# RapidOCR uses the OpenCV module provided by requirements.txt.
+# Install rapidocr-onnxruntime==1.4.4 separately with --no-deps so its
+# opencv-python dependency does not overwrite the host's OpenCV package.
+onnxruntime==1.26.0
+shapely==2.2.0
+pyclipper==1.4.0
+PyYAML==6.0.4
+tqdm==4.70.1

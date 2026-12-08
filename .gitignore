@@ -1,0 +1,11 @@
+.venv/
+.python/
+.tools/
+__pycache__/
+configs/
+logs/
+screenshots/
+*.lnk
+.codex/
+.env
+.env.*
