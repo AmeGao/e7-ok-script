@@ -211,7 +211,7 @@ class GameCardHoverPopup(QFrame):
               <span style='float:right;font-family:Consolas;color:#f8fafc;'>{res['fribbels_gs']} GS</span>
             </div>
             <div style='margin-top:6px;font-size:12px;color:#93c5fd;'>
-              {advice_headline_html(headline)} · #{idx} ({pos_str}) · {res['category']}
+              {advice_headline_html(headline)}
             </div>
             {detail_html}
             {mc_html}

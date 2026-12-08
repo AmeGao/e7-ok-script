@@ -143,10 +143,9 @@ def build_scroll_tracker(parent=None, *, frame_source=None):
                 self._listener.stop()
                 self._listener = None
 
-        def _is_game_foreground(self):
-            if frame_source is not None:
-                return frame_source.is_game_foreground()
-            return capture.is_game_window_foreground()
+        def _can_sample(self):
+            # Embedded capture reads the game surface, not the desktop.
+            return frame_source is not None or capture.is_game_window_foreground()
 
         def set_paused(self, paused: bool):
             self._paused = paused
@@ -161,7 +160,7 @@ def build_scroll_tracker(parent=None, *, frame_source=None):
         def _sample_grid(self):
             rect = self._grid_rect
             game_rect = self._capture_rect
-            if self._paused or rect is None or game_rect is None or not self._is_game_foreground():
+            if self._paused or rect is None or game_rect is None or not self._can_sample():
                 return
             if frame_source is not None:
                 frame_source.request_sample()
@@ -180,7 +179,7 @@ def build_scroll_tracker(parent=None, *, frame_source=None):
 
         def _inspect_frame(self, frame, game_rect):
             rect = self._grid_rect
-            if self._paused or rect is None or not self._is_game_foreground():
+            if self._paused or rect is None or not self._can_sample():
                 return
             if game_rect != self._capture_rect:
                 if not self._settle_timer.isActive():
@@ -235,7 +234,7 @@ def build_scroll_tracker(parent=None, *, frame_source=None):
                 if not self._active or self._paused or not (dx or dy) or viewport is None:
                     return
                 left, top, right, bottom = viewport
-                if left <= x < right and top <= y < bottom and self._is_game_foreground():
+                if left <= x < right and top <= y < bottom and self._can_sample():
                     self._wheelEventFromThread.emit()
 
             try:
@@ -257,7 +256,7 @@ def build_scroll_tracker(parent=None, *, frame_source=None):
 
         def _on_settled(self):
             if self._active and not self._paused and self._inventory_visible:
-                if self._is_game_foreground():
+                if self._can_sample():
                     self.settledForRescan.emit()
                 else:
                     self._settle_timer.start()

@@ -4,13 +4,21 @@ from html import escape
 import re
 
 from src.account_profile import SLOT_NAMES
+from src.schema import VALID_SETS
 from src.stopping_engine import CONTINUE_CODES
+
+
+def decision_headline(decision):
+    return {"停手": "立刻停手（可考虑分解）", "锁定": "停手 · 锁等重置石",
+            "保留": "保留（本档不投）"}.get(decision["headline"], decision["headline"])
 
 
 def advice_copy(gear, evaluation):
     decision = evaluation.get("roi_decision")
     if decision:
-        return decision["headline"], decision["reason"]
+        return decision_headline(decision), decision["reason"]
+    if evaluation.get("roi_unavailable"):
+        return "保留（本档不投）", evaluation["roi_unavailable"]
 
     old_action = evaluation["action"]
     step = re.search(r"\+\d+", old_action)
@@ -29,9 +37,9 @@ def advice_copy(gear, evaluation):
 
 
 def advice_headline_html(headline):
-    tone = ("success" if headline.startswith("强化到") else "danger" if headline == "停手"
-            else "accent_text" if headline == "锁定" else "text")
-    return f"<b style='color:%{tone}%;font-size:16px;'>{escape(headline)}</b>"
+    tone = ("success" if headline.startswith("强化到") else
+            "accent_text" if "锁" in headline else "danger" if "停手" in headline else "text")
+    return f"<b style='color:%{tone}%;font-size:19px;'>{escape(headline)}</b>"
 
 
 def advice_detail_html(gear, evaluation):
@@ -41,7 +49,9 @@ def advice_detail_html(gear, evaluation):
     if d:
         slot = SLOT_NAMES.get(gear.get("gear"), "")
         scarcity = " · ★孤品" if d["scarce"] else ""
-        route = escape(f"{d['route']}·{slot} {d['set_band']}{scarcity}")
+        set_name = VALID_SETS.get(gear.get("set"), "")
+        route = escape(f"{set_name}·{slot} {d['set_band']}{scarcity}")
         cost = f" · 预期净耗 {d['exp_cost']:.2f} 份" if d["code"] in CONTINUE_CODES else ""
-        parts.append(f"单位石 ROI <b>{d['roi']:.2f}</b>（池线 {d['lambda']:.2f}）{cost} · {route}")
+        parts.append(f"<span style='color:%text_secondary%;font-size:12px;'>"
+                     f"单位石 ROI {d['roi']:.2f}（池线 {d['lambda']:.2f}）{cost} · {route}</span>")
     return "<br>".join(parts)

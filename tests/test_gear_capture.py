@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 from ok.device.capture_methods.image import ImageCaptureMethod
 
-from gear_advisor_tab import OkGearCapture
+from gear_advisor_tab import GearAdvisorTab, OkGearCapture
 
 
 FIXTURE = Path(__file__).resolve().parents[1] / "ok_templates" / "fire-upper-ready.png"
@@ -48,6 +48,7 @@ class GearCaptureTest(unittest.TestCase):
         frame, rect = self.ready.call_args.args
         self.assertEqual(frame.shape[:2], (self.method.height, self.method.width))
         self.assertEqual(rect, {"left": 100, "top": 120, "width": self.method.width, "height": self.method.height})
+        self.executor.device_manager.hwnd_window.is_foreground = lambda: False
         sample, sample_rect = self.capture._sample()
         self.assertEqual(sample.shape, frame.shape)
         self.assertEqual(sample_rect, rect)
@@ -63,3 +64,9 @@ class GearCaptureTest(unittest.TestCase):
         self.executor.next_frame.assert_not_called()
         self.ready.assert_not_called()
         self.assertEqual(self.failure.call_count, 2)
+
+    def test_tab_releases_capture_source_even_without_panel(self):
+        tab = SimpleNamespace(_disposed=False, hotkeys=None, panel=None, capture_source=Mock())
+        GearAdvisorTab.dispose(tab)
+        GearAdvisorTab.dispose(tab)
+        tab.capture_source.dispose.assert_called_once_with()

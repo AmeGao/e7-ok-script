@@ -1,6 +1,7 @@
 """Gear assessment for the standalone desktop window and the embedded ok-script page."""
 
 import io
+from html import escape
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -14,6 +15,9 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QGridLayout,
+    QMenu,
+    QStackedWidget,
+    QToolButton,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -27,9 +31,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.account_profile import AccountProfileManager, build_preset_profile, build_profile_from_gear_txt
+from src.account_profile import PROFILE_VERSION, AccountProfileManager, build_preset_profile
 from src.gs_engine import MAIN_STATS_BY_SLOT, STAT_CN, evaluate_gear
-from src.inventory import Inventory, scoring_context
+from src.inventory import EVALUATION_VERSION, Inventory, scoring_context
 from src.schema import VALID_SETS
 from src.stopping_engine import evaluate_roi_decision, keep_equipped
 from src.updater import DataFoundationUpdater
@@ -39,11 +43,11 @@ from .capture import capture_region_with_rect, find_game_window_rect, qimage_to_
 from .config import AppConfig, ConfigManager, display_hotkey
 from .hud_overlay import GameHudOverlay
 from .inventory_scene import BULK_ENHANCEMENT, DETAIL_SCAN, detect_gear_scene
-from .inventory_ui import GearExportDialog, InventoryWorker, show_inventory
+from .inventory_ui import GearExportDialog, InventoryPage, InventoryWorker
 from .recognizer import recognize_all_gears_in_image
 from .scroll_tracker import build_scroll_tracker
 from .settings_dialog import SettingsDialog
-from .strategy_ui import STRATEGY_TAB, StrategyWorker
+from .strategy_ui import StrategyPage
 from .theme import AdvisorTheme, embedded_theme
 
 MODERN_QSS = """
@@ -59,12 +63,47 @@ QFrame#topBar {
     background: %surface%;
     border-bottom: 1px solid %separator%;
 }
-QLabel#brandBadge {
-    background: %accent%;
-    color: %on_accent%;
-    border-radius: 7px;
-    font-weight: 800;
-    font-size: 15px;
+QPushButton#viewPill {
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 5px 8px;
+    font-size: 14px;
+    color: %text_secondary%;
+}
+QPushButton#viewPill:hover { background: %surface_alt%; color: %text%; }
+QPushButton#viewPill[active="true"] {
+    background: %accent_soft%;
+    border-color: %accent_soft%;
+    color: %accent_text%;
+    font-weight: 700;
+}
+QPushButton[toolbar="true"], QPushButton#primaryBtn[toolbar="true"], QToolButton {
+    font-size: 13px;
+    padding: 5px 8px;
+}
+QPushButton:checked { border-color: %accent%; color: %accent_text%; }
+QGroupBox {
+    background: %surface%; border: 1px solid %border%; border-radius: 8px;
+    margin-top: 9px; padding-top: 8px; font-weight: 700;
+}
+QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+QListWidget, QTableView {
+    background: %surface%; alternate-background-color: %surface_alt%;
+    border: 1px solid %border%; border-radius: 6px; gridline-color: %border%;
+}
+QListWidget::item { padding: 7px 9px; }
+QListWidget::item:selected, QTableView::item:selected {
+    background: %accent_soft%; color: %accent_text%;
+}
+QHeaderView::section {
+    background: %surface_alt%; border: none; border-bottom: 1px solid %border%;
+    color: %text_secondary%; padding: 5px; font-size: 13px;
+}
+QTabWidget::pane { border: 1px solid %border%; }
+QTabBar::tab { padding: 6px 10px; color: %text_secondary%; font-size: 14px; }
+QTabBar::tab:selected { color: %accent_text%; border-bottom: 2px solid %accent%; }
+QLineEdit, QDoubleSpinBox {
+    background: %surface%; border: 1px solid %border%; border-radius: 6px; padding: 4px;
 }
 QPushButton {
     background: %control%;
@@ -337,7 +376,8 @@ class CollapsibleGearCard(QFrame):
     hoverChanged = Signal(object)  # emits index (int) or None
 
     def __init__(self, index: int, gear: Dict, get_builds_fn, get_tier_fn, tooltip: HeroTooltipPopup,
-                 inventory_lookup=None, get_profile_fn=None, live_detail=False):
+                 inventory_lookup=None, get_profile_fn=None, live_detail=False,
+                 saved_gear=None, saved_item=None, saved_decision=None):
         super().__init__()
         self.index = index
         self._get_builds = get_builds_fn
@@ -347,6 +387,9 @@ class CollapsibleGearCard(QFrame):
         self._inventory_lookup = inventory_lookup
         self._get_profile = get_profile_fn
         self._live_detail = live_detail
+        self._saved_gear = saved_gear
+        self._saved_item = saved_item
+        self._saved_decision = saved_decision
         self.inventory_item = None
         self._expanded = False
         self.current_grade = "D"
@@ -368,7 +411,8 @@ class CollapsibleGearCard(QFrame):
         # Header: [Thumbnail 36x36] + [Title Row + Subline Row]
         self.header = QFrame()
         self.header.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        if self._saved_gear is None:
+            self.header.setCursor(Qt.CursorShape.PointingHandCursor)
         self.theme.style(self.header, "QFrame { background: transparent; border: none; } QLabel { background: transparent; border: none; }")
         h_outer = QHBoxLayout(self.header)
         h_outer.setContentsMargins(10, 8, 12, 8)
@@ -428,11 +472,12 @@ class CollapsibleGearCard(QFrame):
         self.lbl_subline = QLabel()
         self.lbl_subline.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_subline.setWordWrap(True)
-        self.theme.style(self.lbl_subline, "color: %text_secondary%; font-size: 14px; padding-left: 20px;")
+        self.theme.style(self.lbl_subline, "color: %text_secondary%; font-size: 14px;")
         h_lay.addWidget(self.lbl_subline)
         h_outer.addLayout(h_lay, 1)
 
-        self.header.mousePressEvent = self._on_header_click
+        if self._saved_gear is None:
+            self.header.mousePressEvent = self._on_header_click
         outer.addWidget(self.header)
 
         # Collapsible Body (collapsed by default)
@@ -486,6 +531,10 @@ class CollapsibleGearCard(QFrame):
         self.lbl_roi.setWordWrap(True)
         self.theme.style(self.lbl_roi, "padding: 6px 8px; background: transparent;")
         b_lay.addWidget(self.lbl_roi)
+        self.lbl_stats = QLabel()
+        self.lbl_stats.setWordWrap(True)
+        self.theme.style(self.lbl_stats, "padding: 3px 8px; color: %text_secondary%; font-size: 14px;")
+        b_lay.addWidget(self.lbl_stats)
         b_lay.addWidget(self.mc_wrap)
 
         # Validation error strip (only shown when invalid)
@@ -698,7 +747,17 @@ class CollapsibleGearCard(QFrame):
         gear = self.current_gear()
         profile = self._get_profile() if self._get_profile else None
         self.inventory_item = None
-        if self._inventory_lookup:
+        if self._saved_gear is not None:
+            gear = self._saved_gear
+            self.inventory_item = self._saved_item
+            res = (dict(self._saved_item["evaluation"]) if self._saved_item and "evaluation" in self._saved_item
+                   else evaluate_gear(gear, self._get_builds(), tier=self._get_tier(), recorded=True))
+            if self._saved_decision and res["valid"]:
+                res.update(roi_decision=self._saved_decision, action=self._saved_decision["action"])
+            elif gear["enhance"] < 15 and res["valid"]:
+                res["roi_unavailable"] = "没有可用的续强建议；装备库会随强化清单刷新。"
+            self.btn_edit_toggle.hide()
+        elif self._inventory_lookup:
             observed = dict(gear)
             if gear["level"] == self._recognized_level:
                 observed["_level_candidates"] = self._possible_levels
@@ -726,6 +785,14 @@ class CollapsibleGearCard(QFrame):
             gear = dict(gear, set=self.inventory_item["gear"]["set"])
         self.last_gear = gear
         self.last_eval = res
+        stats = [gear["main"], *gear["substats"]]
+        labels = [f"{STAT_CN.get(stat['type'], stat['type'])} {stat['value']:g}" for stat in stats if stat["type"]]
+        stat_line = "主属性 " + escape(labels[0]) if labels and gear["main"]["type"] else "主属性待确认"
+        sub_lines = labels[1:] if gear["main"]["type"] else labels
+        if sub_lines:
+            stat_line += "<br>副属性 " + escape(" · ".join(sub_lines))
+        self.lbl_stats.setText(stat_line)
+        self.lbl_stats.setVisible(bool(labels))
         detail = advice_detail_html(gear, res) if res.get("valid") else ""
         self.theme.rich(self.lbl_roi, detail)
         self.lbl_roi.setVisible(bool(detail))
@@ -758,7 +825,7 @@ class CollapsibleGearCard(QFrame):
             self.mc_wrap.setVisible(False)
             self.lbl_err.setText(f"规则校验未通过：{err_msg}")
             self.lbl_err.setVisible(True)
-            self.edit_box.setVisible(True)
+            self.edit_box.setVisible(self._saved_gear is None)
             self.btn_edit_toggle.setText("收起校对")
             self.gradeChanged.emit()
             return
@@ -786,7 +853,12 @@ class CollapsibleGearCard(QFrame):
         top_txt = f"<b style='color:%text%;'>{recs[0]['hero_name']}</b> · 规则匹配 {recs[0]['match_score']} 分" if recs else "暂无高适配流派"
         source = " · 装备库校正套装" if recovered_set else (" · 装备库" if self.inventory_item else "")
         headline, _ = advice_copy(gear, res)
-        self.theme.rich(self.lbl_subline, f"{advice_headline_html(headline)}  ·  {top_txt}{source}")
+        self.theme.rich(self.lbl_subline, advice_headline_html(headline) if res.get("roi_decision") or self._saved_gear is not None
+                        else f"{advice_headline_html(headline)}  ·  {top_txt}{source}")
+
+        if self._saved_gear is not None:
+            self.lbl_idx.hide()
+            self.lbl_arrow.hide()
 
         if mc:
             self.mc_wrap.setVisible(True)
@@ -844,7 +916,6 @@ class MainOverlayWindow(QMainWindow):
         self.library = self.updater.load_dist()
         self.profile_manager = AccountProfileManager(self.root)
         self._profile_error = ""
-        self._profile_job = None
         try:
             self.profile = self.profile_manager.load() or self._preset_profile()
         except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
@@ -860,6 +931,13 @@ class MainOverlayWindow(QMainWindow):
                 self._inventory = Inventory.load(self._inventory_path)
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             pass
+        source = self._source_from_cache()
+        meta = self.profile["meta"]
+        if meta.get("version") != PROFILE_VERSION:
+            self.profile = build_preset_profile(meta["stage_preset"], meta["modes"], meta["goal_mode"],
+                                                self.library["builds"])
+            if source is None and meta["source"] == "gear_txt":
+                self._profile_error = "找不到原始存档，暂用阶段预设。重新导入 gear.txt 可刷新清单。"
         self._rec_worker: Optional[MultiRecognizeWorker] = None
         self._tooltip = HeroTooltipPopup(self.theme)
         self._hud = GameHudOverlay(
@@ -886,8 +964,8 @@ class MainOverlayWindow(QMainWindow):
 
         if frame_source is None:
             self.setWindowTitle("E7 Gear Advisor")
-            self.setMinimumWidth(630)
-            self.resize(680, 720)
+            self.setMinimumWidth(660)
+            self.resize(1000, 740)
             self._apply_window_flags()
         else:
             self.setWindowFlags(Qt.WindowType.Widget)
@@ -899,17 +977,22 @@ class MainOverlayWindow(QMainWindow):
             self._load_demo_list()
         else:
             self._populate_cards([], "在游戏中打开装备详情或强化页，再点「识别单件」。")
-        if self._inventory is not None:
-            self._refresh_inventory()
-            if self.cfg.use_roi_engine and not self.profile_manager.path.exists():
-                name = self._inventory.snapshot.get("source", "")
-                source = self.root / "data" / Path(name).name
-                if name and source.is_file():
-                    self._calibrate_inventory_profile(source)
+        self._refresh_inventory(source)
+        self.strategy_page.set_archive(self._inventory if self._inventory_context_matches() else None)
+        self.inventory_page.set_inventory(self._inventory if self._inventory_context_matches() else None)
+        if source and self._inventory_job is None:
+            if self._inventory is None:
+                self._calculate_inventory(source)
+            else:
+                self.strategy_page.set_source(source)
+        elif self._inventory is not None and not self._inventory_context_matches() and self._inventory_job is None:
+            self.strategy_page.show_status("找不到原始存档。重新导入 gear.txt 可修正穿戴记录。")
+        elif self._profile_error:
+            self.strategy_page.show_status(self._profile_error)
 
     def _refresh_theme(self):
         self.theme.refresh()
-        for card in self._cards:
+        for card in self.findChildren(CollapsibleGearCard):
             grade = card.current_grade
             card._apply_card_theme(*GRADE_STYLES[grade], "异常" if grade == "!" else f"{grade}级")
 
@@ -928,40 +1011,40 @@ class MainOverlayWindow(QMainWindow):
     def _on_profile_updated(self, profile):
         self.profile = profile
         self._profile_error = ""
+        meta = profile["meta"]
+        self.cfg.account_stage, self.cfg.target_modes, self.cfg.goal_mode = (
+            meta["stage_preset"], meta["modes"], meta["goal_mode"])
+        self.cfg_mgr.save(self.cfg)
         for card in self._cards:
             card.re_evaluate()
         self._sync_hud()
 
-    def _calibrate_inventory_profile(self, source):
-        if self._profile_job is not None:
-            self._profile_job.requestInterruption()
-        builds = self.library["builds"]
+    def _source_from_cache(self):
         meta = self.profile["meta"]
-        self._profile_before_job = self.profile
-        self._profile_job = StrategyWorker(
-            lambda progress: build_profile_from_gear_txt(source, builds, meta["modes"], meta["goal_mode"],
-                                                        progress, stage_preset=meta["stage_preset"]), self,
-        )
-        self._profile_job.finished.connect(self._on_inventory_profile_finished)
-        self.status_bar.setText("正在后台校准账号水线 · 可继续识别装备")
-        self._profile_job.start()
+        if self._inventory is None:
+            paths = (meta.get("gear_path"),)
+        else:
+            snapshot = self._inventory.snapshot
+            name = snapshot.get("source", "")
+            profile_path = meta.get("gear_path")
+            paths = (snapshot.get("source_path"), self.root / "data" / Path(name).name,
+                     profile_path if profile_path and Path(profile_path).name == name else None)
+        return next((Path(path) for path in paths if path and Path(path).is_file()), None)
 
-    def _on_inventory_profile_finished(self):
-        job = self.sender()
-        job.deleteLater()
-        if job != self._profile_job:
-            return
-        self._profile_job = None
-        if self._force_quit or self.profile is not self._profile_before_job or job.isInterruptionRequested():
-            return
-        try:
-            if job.error:
-                raise ValueError(job.error)
-            if job.result is not None:
-                self._on_profile_updated(self.profile_manager.save(job.result[0]))
-                self.status_bar.setText(f"已按 {self.profile['meta']['gear_count']} 件装备校准池线 · 可打开「强化清单」")
-        except (ValueError, OSError) as exc:
-            self.status_bar.setText(f"装备库可用；账号水线未校准：{exc}")
+    def _inventory_context_matches(self):
+        return self._inventory is not None and self._inventory.context == self._inventory_context
+
+    def _detail_card(self, gear, decision, item):
+        card = CollapsibleGearCard(1, gear, lambda: self.library["builds"],
+                                   lambda: self.cfg.rating_tier, self._tooltip,
+                                   saved_gear=gear, saved_item=item, saved_decision=decision)
+        card.set_expanded(True)
+        return card
+
+    def _report_changed(self, report):
+        self.inventory_page.set_report(report)
+        count = sum(len(pool["selected"]) for pool in report["pools"].values()) if report else 0
+        self.btn_strategy.setText(f"强化清单  {count}")
 
     def _visible_frame_geometry(self):
         window = self.window()
@@ -973,6 +1056,8 @@ class MainOverlayWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if hasattr(self, 'btn_more'):
+            self._update_capture_toolbar()
         self._hud.refresh_main_window_overlap()
 
     def showEvent(self, event):
@@ -998,96 +1083,92 @@ class MainOverlayWindow(QMainWindow):
         root.setSpacing(0)
         root.setContentsMargins(0, 0, 0, 0)
 
-        # Polished Top Bar (Update button tucked cleanly inside Settings!)
         top_bar = QFrame()
         top_bar.setObjectName("topBar")
-        tb_lay = QVBoxLayout(top_bar)
-        tb_lay.setContentsMargins(14, 11, 14, 10)
-        tb_lay.setSpacing(8)
+        nav = QHBoxLayout(top_bar)
+        nav.setContentsMargins(12, 9, 12, 9)
+        nav.setSpacing(6)
 
-        row1 = QHBoxLayout()
-        row1.setSpacing(8)
+        self.pages = QStackedWidget()
+        self.nav_buttons = []
+        for index, name in enumerate(("实时评估", "强化清单  0", "装备库  0")):
+            button = QPushButton(name)
+            button.setObjectName("viewPill")
+            button.clicked.connect(lambda checked=False, page=index: self.pages.setCurrentIndex(page))
+            nav.addWidget(button)
+            self.nav_buttons.append(button)
+        self.btn_strategy, self.btn_inventory = self.nav_buttons[1:]
+        nav.addStretch(1)
 
-        brand = QLabel("E7")
-        brand.setObjectName("brandBadge")
-        brand.setFixedSize(34, 34)
-        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
+        self.actions = QStackedWidget()
         self.btn_cap = QPushButton()
         self.btn_cap.setObjectName("primaryBtn")
+        self.btn_cap.clicked.connect(self.trigger_capture)
         self.btn_list_capture = QPushButton("扫装备列表")
         self.btn_list_capture.setToolTip("识别背包或批量强化界面里的可见装备卡片")
-        self.btn_hud = QPushButton()
-        self.btn_paste = QPushButton("📋 粘贴")
-        self.btn_toggle_all = QPushButton("全部展开")
-        self.btn_settings = QPushButton("⚙ 设置")
-        self.btn_settings.setToolTip("识图设置与数据底座更新中心")
-
-        self.btn_cap.clicked.connect(self.trigger_capture)
         self.btn_list_capture.clicked.connect(self.trigger_list_capture)
+        self.btn_hud = QPushButton()
         self.btn_hud.clicked.connect(self._toggle_hud)
+        self.btn_paste = QPushButton("粘贴图片")
         self.btn_paste.clicked.connect(self.recognize_clipboard)
-        self.btn_toggle_all.clicked.connect(self._toggle_all_cards)
-        self.btn_settings.clicked.connect(lambda: self.open_settings_dialog(initial_tab=0))
-
-        if self._frame_source is None:
-            row1.addWidget(brand)
-            row1.addWidget(self.btn_cap, 1)
-            row1.addWidget(self.btn_list_capture)
-            row1.addWidget(self.btn_hud)
-            row1.addWidget(self.btn_paste)
-        else:
-            self.btn_paste.setText("粘贴图片")
-            self.btn_settings.setText("评估设置")
-            self.btn_cap.setMinimumWidth(126)
-            row1.addWidget(self.btn_cap)
-            row1.addWidget(self.btn_list_capture)
-            row1.addWidget(self.btn_paste)
-            row1.addStretch()
-            row1.addWidget(self.btn_hud)
-        row1.addWidget(self.btn_settings)
-        tb_lay.addLayout(row1)
-
-        # Filter pills + subtle status
-        row2 = QHBoxLayout()
-        row2.setSpacing(6)
-        self.filter_btns: Dict[str, QPushButton] = {}
-        for key, label in [("all", "全部 0"), ("keep", "必留 0"), ("warn", "观望 0"), ("drop", "可清 0")]:
-            b = QPushButton(label)
-            b.setObjectName("filterPill")
-            b.setProperty("active", key == "all")
-            b.clicked.connect(lambda _, k=key: self._set_filter(k))
-            self.filter_btns[key] = b
-            row2.addWidget(b)
-        row2.addStretch()
-        row2.addWidget(self.btn_toggle_all)
-        self.lbl_db_mini = QLabel()
-        self.theme.style(self.lbl_db_mini, "color: %text_secondary%; font-size: 14px;")
-        row2.addWidget(self.lbl_db_mini)
-        tb_lay.addLayout(row2)
-
-        inventory_row = QHBoxLayout()
-        self.btn_export_gear = QPushButton("导出装备")
-        self.btn_import_gear = QPushButton("导入装备")
-        self.btn_inventory = QPushButton("装备库")
-        self.btn_strategy = QPushButton("强化清单")
-        self.btn_strategy.clicked.connect(lambda: self.open_settings_dialog(STRATEGY_TAB))
-        self.btn_export_gear.clicked.connect(self.export_gear)
+        self.btn_more = QToolButton()
+        self.btn_more.setText("更多")
+        self.btn_more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.btn_more)
+        self._scan_action = menu.addAction("扫装备列表", self.trigger_list_capture)
+        self._hud_action = menu.addAction("HUD", self._toggle_hud)
+        menu.addAction("粘贴图片", self.recognize_clipboard)
+        self.btn_more.setMenu(menu)
+        live_actions = QWidget()
+        row = QHBoxLayout(live_actions)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+        for button in (self.btn_cap, self.btn_list_capture, self.btn_hud, self.btn_paste, self.btn_more):
+            button.setProperty("toolbar", True)
+            row.addWidget(button)
+        self.actions.addWidget(live_actions)
+        self.btn_refresh = QPushButton("刷新清单")
+        self.btn_import_gear = QPushButton("导入 gear.txt")
         self.btn_import_gear.clicked.connect(self.import_gear)
-        self.btn_inventory.clicked.connect(self.open_inventory)
-        for button in (self.btn_export_gear, self.btn_import_gear, self.btn_inventory, self.btn_strategy):
-            inventory_row.addWidget(button)
-        inventory_row.addStretch()
-        tb_lay.addLayout(inventory_row)
-        self._update_inventory_buttons()
-
+        for action in (self.btn_refresh, self.btn_import_gear):
+            action.setObjectName("primaryBtn")
+            action.setProperty("toolbar", True)
+            area = QWidget()
+            layout = QHBoxLayout(area)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addStretch()
+            layout.addWidget(action)
+            self.actions.addWidget(area)
+        nav.addWidget(self.actions)
+        self.btn_settings = QPushButton("设置")
+        self.btn_settings.setProperty("toolbar", True)
+        self.btn_settings.setToolTip("评估设置与数据底座更新")
+        self.btn_settings.clicked.connect(lambda: self.open_settings_dialog(initial_tab=0))
+        nav.addWidget(self.btn_settings)
         root.addWidget(top_bar)
 
-        # Body: status tip + scrollable accordion list
         body = QWidget()
         b_lay = QVBoxLayout(body)
         b_lay.setContentsMargins(12, 10, 10, 12)
         b_lay.setSpacing(8)
+
+        self.filter_bar = QWidget()
+        filters = QHBoxLayout(self.filter_bar)
+        filters.setContentsMargins(0, 0, 0, 0)
+        self.filter_labels = {"all": "全部", "keep": "建议强化", "warn": "观望", "drop": "建议清理"}
+        self.filter_btns = {}
+        for key, label in self.filter_labels.items():
+            button = QPushButton(label)
+            button.setObjectName("filterPill")
+            button.clicked.connect(lambda _, k=key: self._set_filter(k))
+            self.filter_btns[key] = button
+            filters.addWidget(button)
+        filters.addStretch()
+        self.btn_toggle_all = QPushButton("全部展开")
+        self.btn_toggle_all.clicked.connect(self._toggle_all_cards)
+        filters.addWidget(self.btn_toggle_all)
+        self.filter_bar.hide()
+        b_lay.addWidget(self.filter_bar)
 
         self.status_bar = QLabel("打开装备详情或单件强化页，手动识别当前装备")
         self.status_bar.setWordWrap(True)
@@ -1106,28 +1187,53 @@ class MainOverlayWindow(QMainWindow):
         self.scroll.setWidget(self.list_container)
         b_lay.addWidget(self.scroll, 1)
 
-        root.addWidget(body, 1)
+        self.pages.addWidget(body)
+        self.strategy_page = StrategyPage(
+            self.profile_manager, self.profile, lambda: self.library["builds"], self._detail_card,
+            self.import_gear, self.export_gear, theme=self.theme)
+        self.strategy_page.profileUpdated.connect(self._on_profile_updated)
+        self.strategy_page.reportReady.connect(self._report_changed)
+        self.btn_refresh.clicked.connect(self.strategy_page.refresh)
+        self.pages.addWidget(self.strategy_page)
+        self.inventory_page = InventoryPage(self._detail_card, theme=self.theme)
+        self.pages.addWidget(self.inventory_page)
+        self.pages.currentChanged.connect(self._change_page)
+        root.addWidget(self.pages, 1)
+        self._change_page(0)
         self._refresh_capture_labels()
-        self._refresh_db_mini()
+        self._update_capture_toolbar()
+
+    def _change_page(self, index):
+        self.actions.setCurrentIndex(index)
+        for page, button in enumerate(self.nav_buttons):
+            button.setProperty("active", index == page)
+            button.style().unpolish(button)
+            button.style().polish(button)
+
+    def _update_capture_toolbar(self):
+        compact = self.width() < 850
+        for button in (self.btn_list_capture, self.btn_hud, self.btn_paste):
+            button.setVisible(not compact)
+        self.btn_more.setVisible(compact)
 
     def _refresh_capture_labels(self):
         capture_key = display_hotkey(self.cfg.capture_hotkey)
-        self.btn_cap.setText("识别单件")
-        self.btn_cap.setToolTip(f"打开装备详情或单件强化页，按 {capture_key} 也可识别当前装备")
-        caption = "HUD 已开启" if self._hud.is_enabled() else "HUD 已关闭"
-        self.btn_hud.setText(caption)
-        self.btn_hud.setToolTip(f"开关游戏画面上的透明蒙层（{display_hotkey(self.cfg.hud_toggle_hotkey)}）")
-
-    def _refresh_db_mini(self):
-        self.lbl_db_mini.setText(f"{self.library.get('hero_count')}英雄 / {self.library.get('build_count')}流派")
+        self.btn_cap.setText(f"识别单件 ({capture_key})")
+        self.btn_cap.setToolTip("打开装备详情或单件强化页后识别当前装备")
+        enabled = self._hud.is_enabled()
+        hud_key = display_hotkey(self.cfg.hud_toggle_hotkey)
+        self.btn_hud.setText(f"HUD ({hud_key})")
+        self.btn_hud.setToolTip(f"HUD 已{'开启' if enabled else '关闭'} · 点击切换")
+        self.btn_hud.setCheckable(True)
+        self.btn_hud.setChecked(enabled)
+        self._hud_action.setText(f"{'关闭' if enabled else '开启'} HUD ({hud_key})")
 
     def _update_inventory_buttons(self):
         busy = self._inventory_job is not None
-        self.btn_export_gear.setEnabled(not busy)
-        self.btn_import_gear.setEnabled(not busy)
-        ready = self._inventory is not None and self._inventory.context == self._inventory_context
-        self.btn_inventory.setEnabled(ready and not busy)
-        self.btn_inventory.setText(f"装备库 {len(self._inventory.items)} 件" if self._inventory else "装备库")
+        for button in (self.strategy_page.offline_export, self.strategy_page.import_button, self.btn_import_gear):
+            button.setEnabled(not busy)
+        count = len(self._inventory.items) if self._inventory else 0
+        self.btn_inventory.setText(f"装备库  {count}")
 
     def export_gear(self):
         if self._inventory_job is not None:
@@ -1146,10 +1252,6 @@ class MainOverlayWindow(QMainWindow):
         if filename:
             self._calculate_inventory(Path(filename))
 
-    def open_inventory(self):
-        if self._inventory is not None and self._inventory.context == self._inventory_context:
-            show_inventory(self._inventory, SLOT_CN, self)
-
     def _calculate_inventory(self, source):
         if self._inventory_job is not None:
             return
@@ -1160,11 +1262,13 @@ class MainOverlayWindow(QMainWindow):
         self._inventory_job.progress.connect(self._inventory_progress)
         self._inventory_job.finished.connect(self._inventory_finished)
         self._update_inventory_buttons()
-        self.status_bar.setText("正在读取装备存档并计算全库评分…")
+        self.strategy_page.show_status("正在读取存档与评估装备库…")
+        self.inventory_page.info.setText("正在读取存档与评估装备库…")
         self._inventory_job.start()
 
     def _inventory_progress(self, done, total):
-        self.status_bar.setText(f"正在计算装备库评分 · {done} / {total}")
+        self.strategy_page.show_status(f"正在计算装备库评分 · {done} / {total}")
+        self.inventory_page.info.setText(f"正在计算装备库评分 · {done} / {total}")
 
     def _inventory_finished(self):
         job = self._inventory_job
@@ -1175,9 +1279,12 @@ class MainOverlayWindow(QMainWindow):
         if job.error:
             self._inventory_error = job.error
             self._update_inventory_buttons()
-            self.status_bar.setText(f"装备库计算失败：{job.error}")
+            self.strategy_page.show_status(f"装备库计算失败：{job.error}")
+            self.inventory_page.info.setText(f"装备库计算失败：{job.error}")
             return
         self._inventory = job.inventory
+        self.inventory_page.set_inventory(self._inventory)
+        self.strategy_page.set_archive(self._inventory)
         self._refresh_inventory()
         if self._inventory_job is not None:
             return
@@ -1188,13 +1295,20 @@ class MainOverlayWindow(QMainWindow):
         total = len(self._inventory.items)
         valid = sum(item["evaluation"]["valid"] for item in self._inventory.items)
         self.status_bar.setText(f"装备库已评分 {valid} / {total} 件 · {self._inventory.snapshot['hero_count']} 条英雄记录")
-        if isinstance(job.source, Path) and self.cfg.use_roi_engine:
-            self._calibrate_inventory_profile(job.source)
+        if isinstance(job.source, Path):
+            self.strategy_page.set_source(job.source, replaced=True)
+        elif self.strategy_page.job is None:
+            self.strategy_page.show_status("")
 
-    def _refresh_inventory(self):
+    def _refresh_inventory(self, source=None):
         self._inventory_context = scoring_context(self.library, self.cfg.rating_tier)
         if self._inventory is not None and self._inventory.context != self._inventory_context:
-            self._calculate_inventory(self._inventory.snapshot)
+            source = source or self._source_from_cache()
+            if self._inventory.snapshot.get("evaluation_version") != EVALUATION_VERSION:
+                if source is not None:
+                    self._calculate_inventory(source)
+            else:
+                self._calculate_inventory(self._inventory.snapshot)
         self._update_inventory_buttons()
 
     def _lookup_inventory(self, gear):
@@ -1213,24 +1327,18 @@ class MainOverlayWindow(QMainWindow):
         self._apply_filter_visibility()
 
     def _apply_filter_visibility(self):
-        keep_c = warn_c = drop_c = 0
-        for c in self._cards:
-            g = c.current_grade
-            if g in ("S", "A"):
-                keep_c += 1
-                vis = self._active_filter in ("all", "keep")
-            elif g in ("B", "C", "!"):
-                warn_c += 1
-                vis = self._active_filter in ("all", "warn")
-            else:
-                drop_c += 1
-                vis = self._active_filter in ("all", "drop")
-            c.setVisible(vis)
-
-        self.filter_btns["all"].setText(f"全部 {len(self._cards)}")
-        self.filter_btns["keep"].setText(f"必留 {keep_c}")
-        self.filter_btns["warn"].setText(f"观望 {warn_c}")
-        self.filter_btns["drop"].setText(f"可清 {drop_c}")
+        counts = dict.fromkeys(self.filter_btns, 0)
+        for card in self._cards:
+            evaluation = card.last_eval
+            headline = advice_copy(card.last_gear, evaluation)[0] if evaluation.get("valid") else ""
+            key = ("keep" if headline.startswith("强化到") else
+                   "drop" if "停手" in headline and "锁" not in headline else "warn")
+            counts[key] += 1
+            card.setVisible(self._active_filter in ("all", key))
+        counts["all"] = len(self._cards)
+        for key, button in self.filter_btns.items():
+            button.setText(f"{self.filter_labels[key]} {counts[key]}")
+        self.filter_bar.setVisible(len(self._cards) > 1)
 
     def _clear_cards(self):
         self._cards.clear()
@@ -1266,7 +1374,7 @@ class MainOverlayWindow(QMainWindow):
                 )
                 card.gradeChanged.connect(self._on_card_grade_changed)
                 card.hoverChanged.connect(self._hud.set_highlight)
-                card.set_expanded(False)
+                card.set_expanded(len(gears) == 1)
                 self._cards.append(card)
                 self.list_lay.addWidget(card)
         if stretch:
@@ -1420,8 +1528,10 @@ class MainOverlayWindow(QMainWindow):
     def _set_capture_buttons_enabled(self, enabled):
         self.btn_cap.setEnabled(enabled)
         self.btn_list_capture.setEnabled(enabled)
+        self._scan_action.setEnabled(enabled)
 
     def _start_capture(self, *, detail):
+        self.pages.setCurrentIndex(0)
         if self._scan_in_progress():
             return
         self._capture_pending = True
@@ -1513,12 +1623,13 @@ class MainOverlayWindow(QMainWindow):
                 self.status_bar.setText(message)
 
     def recognize_clipboard(self):
+        self.pages.setCurrentIndex(0)
         if self._scan_in_progress():
             return
         cb = QGuiApplication.clipboard()
         img = cb.image()
         if img.isNull():
-            QMessageBox.warning(self, "剪贴板无图片", "请先截图复制到剪贴板，再点击「📋 粘贴」。")
+            self.status_bar.setText("剪贴板没有图片。先复制一张截图，再点「粘贴图片」。")
             return
         self._silent_scan_active = False
         self._tracker.stop_tracking()
@@ -1536,6 +1647,7 @@ class MainOverlayWindow(QMainWindow):
             self.show()
             self.raise_()
             self.activateWindow()
+        self.pages.setCurrentIndex(0)
         self._set_filter("all")
         target = None
         for c in self._cards:
@@ -1586,10 +1698,7 @@ class MainOverlayWindow(QMainWindow):
         if self._inventory_job is not None:
             self._inventory_job.requestInterruption()
             self._inventory_job.wait()
-        for job in self.findChildren(StrategyWorker):
-            if job.isRunning():
-                job.requestInterruption()
-                job.wait()
+        self.strategy_page.shutdown()
         self.close()
         self._hud.deleteLater()
         self._tooltip.deleteLater()
@@ -1677,8 +1786,9 @@ class MainOverlayWindow(QMainWindow):
             self.profile = build_preset_profile(meta["stage_preset"], meta["modes"], meta["goal_mode"],
                                                 new_lib["builds"])
         else:
-            self._calibrate_inventory_profile(Path(meta["gear_path"]))
-        self._refresh_db_mini()
+            source = self._source_from_cache()
+            if source:
+                self.strategy_page.set_source(source)
         self._refresh_inventory()
         for c in self._cards:
             c.re_evaluate()
@@ -1691,8 +1801,6 @@ class MainOverlayWindow(QMainWindow):
         else:
             dlg = SettingsDialog(self.cfg, updater=self.updater, initial_tab=initial_tab, parent=self, embedded=True)
         dlg.libraryUpdated.connect(self._on_library_updated)
-        dlg.configure_strategy(self.profile_manager, self.profile, self._profile_error)
-        dlg.profileUpdated.connect(self._on_profile_updated)
         if dlg.exec():
             old_hotkeys = (self.cfg.capture_hotkey, self.cfg.hud_toggle_hotkey, self.cfg.detail_hotkey)
             self.cfg = dlg.to_config()

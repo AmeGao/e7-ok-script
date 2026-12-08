@@ -5,16 +5,19 @@ import os
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QProcess, QTemporaryDir, Qt, QThread, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QProcess, QTemporaryDir, Qt, QThread, Signal
 from PySide6.QtWidgets import (
-    QAbstractItemView, QDialog, QHBoxLayout, QLabel, QPushButton, QTableWidget,
-    QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QComboBox, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+    QPushButton, QSplitter, QTableView, QVBoxLayout, QWidget,
 )
 
-from src.inventory import build_inventory
+from src.account_profile import SLOT_NAMES
+from src.gs_engine import STAT_CN
+from src.inventory import appearance_key, build_inventory
 from src.schema import VALID_SETS
 
-from .advice import advice_copy
+from .advice import advice_copy, decision_headline
+from .strategy_ui import GearDetailPane
 
 
 class InventoryWorker(QThread):
@@ -152,36 +155,165 @@ class GearExportDialog(QDialog):
             self.status.setText(message[-1] if message else f"导出失败（{code}）")
 
 
-def show_inventory(inventory, slots, parent):
-    dialog = QDialog(parent)
-    dialog.setWindowTitle("装备库")
-    dialog.resize(950, 600)
-    layout = QVBoxLayout(dialog)
-    info = QLabel(f"{len(inventory.items)} 件装备 · {inventory.snapshot['hero_count']} 条英雄记录 · {inventory.snapshot['source']}")
-    info.setTextFormat(Qt.TextFormat.PlainText)
-    layout.addWidget(info)
-    headers = ("部位", "套装", "等级", "强化", "评级", "GS", "穿戴英雄", "基础建议")
-    table = QTableWidget(len(inventory.items), len(headers), dialog)
-    table.setHorizontalHeaderLabels(headers)
-    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    table.verticalHeader().hide()
-    table.horizontalHeader().setStretchLastSection(True)
-    for row, item in enumerate(inventory.items):
-        gear, evaluation = item["gear"], item["evaluation"]
-        advice = (advice_copy(gear, evaluation)[0] if evaluation["valid"]
-                  else "校对词条")
-        cells = (
-            slots.get(gear["gear"], "未知"), VALID_SETS.get(gear["set"], "未知"),
-            gear["level"], gear["enhance"], evaluation["grade"], evaluation.get("fribbels_gs", "—"),
-            item["owner"] or "—", advice,
-        )
-        for column, value in enumerate(cells):
-            cell = QTableWidgetItem()
-            cell.setData(Qt.ItemDataRole.DisplayRole, value)
-            table.setItem(row, column, cell)
-    table.setSortingEnabled(True)
-    table.sortItems(5, Qt.SortOrder.DescendingOrder)
-    table.resizeColumnsToContents()
-    layout.addWidget(table)
-    dialog.exec()
+class InventoryPage(QWidget):
+    def __init__(self, detail_factory, *, theme):
+        super().__init__()
+        self.inventory = None
+        self.report = None
+        self._decisions = {}
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+        filters = QHBoxLayout()
+        self.slot = QComboBox()
+        self.set_filter = QComboBox()
+        self.stage = QComboBox()
+        for control, title, options in (
+            (self.slot, "全部部位", SLOT_NAMES.items()),
+            (self.set_filter, "全部套装", VALID_SETS.items()),
+            (self.stage, "全部强化阶段", ((0, "+0 胚子"), (1, "+1～+14 半成品"), (2, "+15 成品"))),
+        ):
+            control.addItem(title)
+            for key, label in options:
+                control.addItem(label, key)
+            control.currentIndexChanged.connect(self._filter)
+            filters.addWidget(control)
+        self.keyword = QLineEdit(placeholderText="搜索套装、词条或穿戴英雄")
+        self.keyword.textChanged.connect(self._filter)
+        filters.addWidget(self.keyword, 1)
+        root.addLayout(filters)
+
+        self.info = QLabel()
+        self.info.setTextFormat(Qt.TextFormat.PlainText)
+        self.info.setWordWrap(True)
+        theme.style(self.info, "color: %text_secondary%; font-size: 13px;")
+        root.addWidget(self.info)
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        self.table = QTableView()
+        self.model = InventoryTable(self)
+        self.table.setModel(self.model)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setSortingEnabled(True)
+        self.table.sortByColumn(4, Qt.SortOrder.DescendingOrder)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().hide()
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        self.table.selectionModel().currentRowChanged.connect(self._select)
+        splitter.addWidget(self.table)
+        self.detail = GearDetailPane(detail_factory, theme)
+        splitter.addWidget(self.detail)
+        splitter.setSizes([330, 340])
+        root.addWidget(splitter, 1)
+        self._filter()
+
+    @staticmethod
+    def _key(item):
+        if item["id"] is not None:
+            return str(item["id"])
+        return (appearance_key(item["gear"]), item["owner"])
+
+    def set_inventory(self, inventory):
+        self.inventory = inventory
+        self._filter()
+
+    def set_report(self, report):
+        self.report = report
+        self._decisions = {self._key(row): row["decision"] for row in report["rows"]} if report else {}
+        self._filter()
+
+    def _filter(self):
+        source = self.inventory.items if self.inventory is not None else []
+        slot = self.slot.currentData()
+        gear_set = self.set_filter.currentData()
+        stage = self.stage.currentData()
+        keyword = self.keyword.text().strip().casefold()
+        rows = []
+        for item in source:
+            gear = item["gear"]
+            level = gear["enhance"]
+            if ((slot is not None and slot != gear["gear"]) or
+                (gear_set is not None and gear_set != gear["set"]) or
+                (stage is not None and stage != (0 if level == 0 else 2 if level == 15 else 1))):
+                continue
+            set_name = VALID_SETS.get(gear["set"], gear["set"])
+            slot_name = SLOT_NAMES.get(gear["gear"], gear["gear"])
+            if keyword:
+                stats = [gear["main"], *gear["substats"]]
+                names = " ".join(STAT_CN.get(stat["type"], stat["type"]) for stat in stats)
+                searchable = f"{set_name} {slot_name} {names} {item['owner']} {gear['set']} +{level}"
+                if keyword not in searchable.casefold():
+                    continue
+            evaluation = item["evaluation"]
+            key = self._key(item) if self.report else None
+            decision = self._decisions.get(key)
+            if decision:
+                headline, reason = decision_headline(decision), decision["reason"]
+            elif not evaluation["valid"]:
+                headline, reason = "校对词条", "存档词条不符合当前模型"
+            elif level >= 15:
+                headline, reason = advice_copy(gear, evaluation)
+            elif key in self._decisions:
+                headline, reason = "保留（本档不投）", "当前装备不适用 ROI 模型"
+            else:
+                headline, reason = "待评估", "在强化清单刷新后查看下档建议"
+            cells = (slot_name, set_name, gear["level"], level, evaluation.get("fribbels_gs", 0),
+                     item["owner"] or "—", headline, reason or "—")
+            rows.append((item, decision, cells))
+        self.model.replace(rows)
+        if self.inventory is None:
+            self.info.setText("尚无装备。可导入 Fribbels 存档查看并筛选。")
+        else:
+            self.info.setText(f"显示 {len(rows)} / {len(source)} 件 · {self.inventory.snapshot['source']}")
+        self.detail.show_gear(empty="选择一行查看装备详情" if rows else "当前筛选没有装备")
+
+    def _select(self, current, previous):
+        if current.isValid():
+            item, decision, _ = self.model.rows[current.row()]
+            self.detail.show_gear(item["gear"], decision, item)
+
+
+class InventoryTable(QAbstractTableModel):
+    headers = ("部位", "套装", "等级", "强化", "GS", "穿戴英雄", "ROI 结论", "下档建议")
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.rows = []
+        self.order = (4, Qt.SortOrder.DescendingOrder)
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.headers)
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
+            return self.headers[section]
+        return None
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        column = index.column()
+        value = self.rows[index.row()][2][column]
+        if role == Qt.ItemDataRole.DisplayRole:
+            return ("—" if column == 4 and value == 0 else f"+{value}" if column == 3 else value)
+        if role == Qt.ItemDataRole.ToolTipRole:
+            return str(value)
+        if role == Qt.ItemDataRole.TextAlignmentRole and 2 <= column <= 4:
+            return Qt.AlignmentFlag.AlignCenter
+        return None
+
+    def sort(self, column, order=Qt.SortOrder.AscendingOrder):
+        if column >= 0:
+            self.order = (column, order)
+            self.replace(self.rows)
+
+    def replace(self, rows):
+        column, order = self.order
+        self.beginResetModel()
+        self.rows = sorted(rows, key=lambda row: row[2][column], reverse=order == Qt.SortOrder.DescendingOrder)
+        self.endResetModel()

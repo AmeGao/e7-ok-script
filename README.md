@@ -38,13 +38,15 @@ enabled_tools = ["list_skills", "get_skill", "screenshot"]
 
 从左侧打开「装备评估」。在单件详情或强化页按 **F8**，或点击「识别单件」；整屏装备请点「扫装备列表」。HUD 默认关闭，按 **F7** 切换。截图来自 ok-script 连接的游戏窗口，识图和评分只在本机进行。
 
-可在「导入装备」选择自己的 Fribbels 存档，再用「强化清单」安排预算。装备库、账号画像、截图和自定义流派都保存在本机的 `gear_advisor/data/`，不会随 Git 提交。首次打开时会从内置英雄流派库生成评分数据。
+在「强化清单 → 存档」导入 Fribbels 的 `gear.txt`，再选目标玩法和强化偏好。改动会自动重算；预算以把一件 Lv85 装备从 +0 强到 +15 所需的经验为 1 份，装备石与饰品石分别填写。清单只安排下一档。点选装备可看续强条件和推荐英雄；「装备库」可按部位、套装、强化阶段和关键词筛选。
+
+装备库、账号画像、截图和自定义流派都保存在本机的 `gear_advisor/data/`。首次打开时会从内置英雄流派库生成评分数据。
 
 如果已使用旧版独立装备工具，可先关闭客户端，再将旧目录中的 `data/account_profile.json`、`data/inventory_scores.json` 和相应的 Fribbels 存档复制到新目录的 `gear_advisor/data/`。如果账号画像记录的原存档路径在新电脑上不可用，在「强化清单」里重新导入即可。
 
 ### 可选：从电脑端 UU 导出存档
 
-直接导入 Fribbels 存档不需要 UU。要用「导出装备」，还需要 Windows 原生客户端、电脑端 UU、Npcap 回环采集、PowerShell 7.4+，以及 Fribbels 自带的 Scapy。启动客户端前在同一个 PowerShell 窗口指定本机路径：
+直接导入 Fribbels 存档不需要 UU。要用「强化清单 → 存档 → 离线导出」，还需要 Windows 原生客户端、电脑端 UU、Npcap 回环采集、PowerShell 7.4+，以及 Fribbels 自带的 Scapy。启动客户端前在同一个 PowerShell 窗口指定本机路径：
 
 ```powershell
 $env:E7_GAME_EXE = 'C:/path/to/EpicSeven.exe'

@@ -95,7 +95,7 @@ class OkGearCapture(QObject):
     def _sample(self):
         window = self._game_window()
         method = self.executor.device_manager.capture_method
-        if self._busy() or method is None or window is None or not window.exists or not window.is_foreground():
+        if self._busy() or method is None or window is None or not window.exists or not window.pos_valid:
             return None
         if not method.connected():
             return None
@@ -223,5 +223,7 @@ class GearAdvisorTab(CustomTab):
         self._disposed = True
         if self.hotkeys is not None:
             self.hotkeys.stop()
+        if self.capture_source is not None:
+            self.capture_source.dispose()
         if self.panel is not None:
             self.panel.force_quit()

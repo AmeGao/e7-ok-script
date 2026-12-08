@@ -10,7 +10,7 @@ from .gs_engine import evaluate_gear
 
 
 # Bump this when the rules or stored gear representation change.
-EVALUATION_VERSION = 1
+EVALUATION_VERSION = 2
 
 
 def scoring_context(library, tier):
@@ -71,14 +71,16 @@ def read_fribbels(path, *, include_hero_context=False):
             }
             if gear["enhance"] > 15:
                 raise ValueError("强化等级超出范围")
-            owner_id = str(item.get("ingameEquippedId") or item.get("equippedById") or "")
+            owner_id = str(item.get("ingameEquippedId", item.get("equippedById", ""))).strip()
+            if owner_id.lower() in ("", "0", "undefined", "null", "none"):
+                owner_id = ""
             entries[storage_id] = {
                 "id": instance_id,
                 "gear": gear,
-                "owner": owners.get(owner_id, "英雄未对应" if owner_id not in ("", "0") else ""),
+                "owner": (owners.get(owner_id) or "英雄未对应") if owner_id else "",
             }
             if include_hero_context:
-                entries[storage_id]["equipped"] = owner_id not in ("", "0")
+                entries[storage_id]["equipped"] = bool(owner_id)
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as error:
             raise ValueError(f"存档第 {position} 件装备的格式无效") from error
     if not entries:
@@ -137,7 +139,10 @@ def build_inventory(source, library, tier, destination, progress=lambda *_: None
         items.append({**item, "evaluation": result})
         if index % 25 == 0 or index == total:
             progress(index, total)
-    inventory = Inventory({**snapshot, "items": items, "context": scoring_context(library, tier)})
+    if isinstance(source, (str, Path)):
+        snapshot = {**snapshot, "source_path": str(Path(source).resolve())}
+    inventory = Inventory({**snapshot, "items": items, "context": scoring_context(library, tier),
+                           "evaluation_version": EVALUATION_VERSION})
     path = Path(destination)
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False) as temporary:

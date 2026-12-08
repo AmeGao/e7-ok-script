@@ -12,6 +12,8 @@ from .schema import VALID_SETS
 from .stopping_engine import CONTINUE_CODES, evaluate_roi_decision, keep_equipped
 
 POOL_NAMES = dict(zip(POOLS, ("装备石", "饰品石")))
+TRIAL_BUDGETS = {"starter_pve": (6., 4.), "mid_gvg": (7., 4.5),
+                 "late_pvp": (8., 5.), "endgame_rta": (10., 6.)}
 
 
 def _candidates(snapshot):
@@ -34,14 +36,11 @@ def _decisions(rows, profile, progress, start=0, total=None):
         decision = keep_equipped(decision, item.get("equipped"))
         yield {"id": item.get("id"), "owner": item.get("owner", ""), "set": gear["set"], "slot": gear["gear"],
                "main": gear["main"]["type"], "level": gear["level"], "rank": gear["rank"],
-               "enhance": gear["enhance"], "decision": decision}
+               "enhance": gear["enhance"], "gear": gear, "decision": decision}
 
 
-def estimated_budgets(rows):
-    # A planning window, not a prediction of powder on the account.
-    size = Counter("accessory_charm_lambda" if row["gear"]["gear"] in ("Necklace", "Ring") else
-                   "equipment_charm_lambda" for row, valid in rows if valid and valid[0][0])
-    return {pool: round(max(.25, .08 * size[pool]), 3) for pool in POOLS}
+def estimated_budgets(profile):
+    return dict(zip(POOLS, TRIAL_BUDGETS[profile["meta"]["stage_preset"]]))
 
 
 def _check_budgets(budgets):
@@ -70,7 +69,7 @@ def _report(snapshot, profile, rows, budgets, budget_label):
             gap = profile["set_slot_gaps"][slot_key]
             # Don't reserve an entire pool for alternates that all fill the same shortage.
             cap = max(2, round(max(0., gap["demand_k"] - gap["supply_at_meta"])) + 1)
-            if actual + cost <= budgets[pool] + 1e-9 and slots[slot_key] < cap:
+            if len(chosen) < 30 and actual + cost <= budgets[pool] + 1e-9 and slots[slot_key] < cap:
                 chosen.append(row)
                 slots[slot_key] += 1
                 actual += cost
@@ -82,14 +81,15 @@ def _report(snapshot, profile, rows, budgets, budget_label):
                        "selected": chosen, "waiting": waiting}
     return {"source": snapshot["source"], "meta": profile["meta"], "pools": pools, "budget_label": budget_label,
             "shortages": shortage_summary(profile, 10), "unsupported": sum(row["decision"] is None for row in rows),
+            "rows": rows,
             "unfinished": sorted((row for row in rows if row["enhance"] > 0),
                                  key=lambda row: (not bool(row["decision"]), -row["enhance"], str(row["id"] or "")))}
 
 
 def plan_inventory(snapshot, profile, budgets=None, progress=None):
     rows = list(_candidates(snapshot))
-    budget_label = "手动预算" if budgets is not None else "库存推定试炼额度"
-    budgets = budgets if budgets is not None else estimated_budgets(rows)
+    budget_label = "手动预算" if budgets is not None else "阶段试炼预算"
+    budgets = budgets if budgets is not None else estimated_budgets(profile)
     _check_budgets(budgets)
     decisions = list(_decisions(rows, profile, progress))
     return _report(snapshot, profile, decisions, budgets, budget_label)
@@ -98,14 +98,17 @@ def plan_inventory(snapshot, profile, budgets=None, progress=None):
 def calibrate_inventory(snapshot, profile, progress=None, *, budgets=None):
     """Three damped fixed-point estimates, then evaluate against the resulting lines."""
     rows = list(_candidates(snapshot))
-    budget_label = "手动预算" if budgets is not None else "库存推定试炼额度"
-    budgets = budgets if budgets is not None else estimated_budgets(rows)
+    budget_label = "手动预算" if budgets is not None else "阶段试炼预算"
+    budgets = budgets if budgets is not None else estimated_budgets(profile)
     _check_budgets(budgets)
     profile["meta"]["planning_budgets"] = budgets
+    profile_prior = dict(profile["pool_lambda"])
+    trial = estimated_budgets(profile)
     total = max(1, 4 * len(rows))
     for iteration in range(3):
         spending = Counter()
         opportunities = Counter()
+        eligible = Counter()
         for row in _decisions(rows, profile, progress, iteration * len(rows), total):
             d = row["decision"]
             if d is None:
@@ -114,14 +117,20 @@ def calibrate_inventory(snapshot, profile, progress=None, *, budgets=None):
             opportunities[pool] += 1
             if d["code"] in CONTINUE_CODES:
                 spending[pool] += d["gross_exp_cost"]
+                eligible[pool] += 1
         for pool in POOLS:
             if not opportunities[pool]:
                 continue
             prior = profile["pool_lambda"][pool]
             ratio = (spending[pool] + .025) / (budgets[pool] + .025)
+            if budgets[pool] >= trial[pool]:
+                # Many of these first rolls will stop early. Don't raise the
+                # line on a short queue merely because the survivors cost more.
+                ratio = min(ratio, max(.65, (eligible[pool] + 1) / 23))
             # Damping and bounds prevent empty or overstocked accounts from
             # swinging between buy-everything and buy-nothing in the next round.
-            profile["pool_lambda"][pool] = round(max(.30, min(12., prior * max(.72, min(1.40, sqrt(ratio))))), 4)
+            profile["pool_lambda"][pool] = round(max(profile_prior[pool] * .65,
+                min(12., prior * max(.76, min(1.40, sqrt(ratio))))), 4)
     decisions = list(_decisions(rows, profile, progress, 3 * len(rows), total))
     return _report(snapshot, profile, decisions, budgets, budget_label)
 

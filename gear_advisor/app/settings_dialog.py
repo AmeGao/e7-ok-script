@@ -39,7 +39,6 @@ from PySide6.QtWidgets import (
 from src.schema import SET2_KEYS, SET4_KEYS, VALID_SETS
 from src.updater import DataFoundationUpdater
 from .config import AppConfig, CAPTURE_HOTKEY, DETAIL_HOTKEY, HUD_TOGGLE_HOTKEY, default_if_alt
-from .strategy_ui import STRATEGY_TAB, StrategyPage
 from .theme import AdvisorTheme
 from .updater_dialog import UpdateWorker
 
@@ -72,7 +71,6 @@ QListWidget::item:selected { background: %accent_soft%; color: %accent_text%; }
 
 class SettingsDialog(QDialog):
     libraryUpdated = Signal(dict)
-    profileUpdated = Signal(dict)
 
     def __init__(self, cfg: AppConfig, updater: Optional[DataFoundationUpdater] = None, initial_tab: int = 0,
                  parent=None, *, embedded=False):
@@ -83,8 +81,6 @@ class SettingsDialog(QDialog):
         self.embedded = embedded
         self._worker: Optional[UpdateWorker] = None
         self._dialog_result_after_update: Optional[int] = None
-        self._dialog_result_after_strategy = None
-        self.strategy = None
         self.setWindowTitle("设置与数据底座中心")
         self.resize(780, 680)
         self.theme.style(self, DIALOG_QSS)
@@ -98,15 +94,11 @@ class SettingsDialog(QDialog):
         root.setContentsMargins(14, 14, 14, 14)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_general_tab(), "⚙ 常规设置")
+        self.tabs.addTab(self._build_general_tab(), "常规与热键")
         if self.updater:
-            self.tabs.addTab(self._build_sync_tab(), "🔄 数据底座更新")
-            self.tabs.addTab(self._build_custom_tab(), "✨ 自定义流派")
-            self.tabs.addTab(self._build_backup_tab(), "🕒 备份与回滚")
-            self.strategy = StrategyPage(self.cfg, self.updater, theme=self.theme)
-            self.strategy.profileUpdated.connect(self.profileUpdated)
-            self.strategy.idle.connect(self._on_strategy_idle)
-            self.tabs.addTab(self.strategy, "账号水线与强化策略")
+            self.tabs.addTab(self._build_sync_tab(), "数据底座更新")
+            self.tabs.addTab(self._build_custom_tab(), "自定义流派")
+            self.tabs.addTab(self._build_backup_tab(), "备份与回滚")
         if 0 <= initial_tab < self.tabs.count():
             self.tabs.setCurrentIndex(initial_tab)
         root.addWidget(self.tabs, 1)
@@ -115,27 +107,9 @@ class SettingsDialog(QDialog):
         btns.button(QDialogButtonBox.StandardButton.Save).setText("保存设置")
         btns.button(QDialogButtonBox.StandardButton.Save).setObjectName("accentBtn")
         btns.button(QDialogButtonBox.StandardButton.Close).setText("关闭")
-        btns.accepted.connect(self._save)
+        btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         root.addWidget(btns)
-
-    def configure_strategy(self, manager, profile, error=""):
-        if self.strategy:
-            self.strategy.use_profile(manager, profile, error)
-
-    def _save(self):
-        if self.strategy and self.strategy.profile is not None:
-            if not self.strategy.preferences()[1]:
-                self.tabs.setCurrentIndex(STRATEGY_TAB)
-            self.strategy.apply_preferences(self.accept)
-        else:
-            self.accept()
-
-    def _on_strategy_idle(self):
-        if self._dialog_result_after_strategy is not None:
-            result = self._dialog_result_after_strategy
-            self._dialog_result_after_strategy = None
-            self.done(result)
 
     def _build_general_tab(self) -> QWidget:
         w = QWidget()
@@ -184,6 +158,9 @@ class SettingsDialog(QDialog):
         if not self.embedded:
             form2.addRow("", self.always_on_top)
         form2.addRow("", self.auto_follow)
+        self.use_roi_engine = QCheckBox("实时评估采用账号强化策略")
+        self.use_roi_engine.setChecked(self.cfg.use_roi_engine)
+        form2.addRow("", self.use_roi_engine)
         lay.addWidget(g2)
 
         note = QLabel("快捷键请避开 Alt。设置保存在本地，保存后立即生效。")
@@ -472,10 +449,7 @@ class SettingsDialog(QDialog):
             self.sync_status.setText("正在停止并合并已拉取的样本…")
 
     def done(self, result: int):
-        if self.strategy and self.strategy.job is not None:
-            self._dialog_result_after_strategy = result
-            self.strategy.job.requestInterruption()
-        elif self._worker and self._worker.isRunning():
+        if self._worker and self._worker.isRunning():
             self._dialog_result_after_update = result
             self._on_stop_worker()
         else:
@@ -587,7 +561,5 @@ class SettingsDialog(QDialog):
         self.cfg.rating_tier = self.tier.currentData()
         self.cfg.always_on_top = self.always_on_top.isChecked()
         self.cfg.auto_follow_scroll = self.auto_follow.isChecked()
-        if self.strategy:
-            self.cfg.account_stage, self.cfg.target_modes, self.cfg.goal_mode = self.strategy.preferences()
-            self.cfg.use_roi_engine = self.strategy.enabled.isChecked()
+        self.cfg.use_roi_engine = self.use_roi_engine.isChecked()
         return self.cfg

@@ -13,12 +13,13 @@ from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, patch
 
 from src.builder import compile_library, derive_build_from_cluster
-from src.account_profile import AccountProfileManager, POOLS, SLOTS, STAGES, build_preset_profile, build_profile_from_gear_txt, role_for_gear
+from src.account_profile import AccountProfileManager, POOLS, SLOTS, STAGES, build_preset_profile, build_profile_from_gear_txt, role_for_gear, shortage_summary
 from src.gs_engine import _sample_completed_rolls, calc_fribbels_gs, evaluate_gear, match_builds, simulate_reforge_gs, validate_gear
 from src.hero_library_sync import FRIBBELS_HERODATA_URL, FRIBBELS_ZH_LOCALE_URL, _RequestBudget, sync_live_hero_library
+from src.inventory import read_fribbels
 from src.schema import validate_built_library, validate_cluster_record
 from src.stopping_engine import evaluate_roi_decision, exact_speed_stopping_dp
-from src.roi_report import export_report
+from src.roi_report import estimated_budgets, export_report
 from src.updater import DataFoundationUpdater
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,6 +58,74 @@ class TestEnhancementPolicy(unittest.TestCase):
         for _ in range(100):
             self.assertEqual(solve(0, 5, lambda_=.3), red5)
         self.assertLess((perf_counter() - start) / 100, .005)
+
+    def test_flat_right_side_never_enters_stat_route(self):
+        profile = build_preset_profile("late_pvp", ["RTA", "GVG"], "balanced", self.builds)
+        for pool in POOLS:
+            profile["pool_lambda"][pool] = .15
+        for slot, main, amount in (("Boots", "Attack", 100), ("Necklace", "Health", 500),
+                                   ("Ring", "Defense", 55)):
+            gear = self.piece(slot, "SpeedSet", 0, (main, amount), (5, 7, 5, 8))
+            gear["substats"][2] = {"type": "AttackPercent", "value": 8}
+            with self.subTest(slot=slot), patch("src.stopping_engine.evaluate_stat_stopping") as attr, \
+                 patch("src.stopping_engine.exact_speed_stopping_dp") as speed:
+                decision = evaluate_roi_decision(gear, profile)
+                self.assertEqual(decision["code"], "STOP_SELL")
+                self.assertEqual(decision["stat"]["stat_roi"], 0)
+                attr.assert_not_called()
+                speed.assert_not_called()
+
+        # A purple necklace without a speed line can still unlock speed.
+        gear = {**gear, "gear": "Necklace", "rank": "Heroic"}
+        gear["substats"] = gear["substats"][:3]
+        with patch("src.stopping_engine.evaluate_stat_stopping") as attr, \
+             patch("src.stopping_engine.exact_speed_stopping_dp", wraps=exact_speed_stopping_dp) as speed:
+            self.assertIsNotNone(evaluate_roi_decision(gear, profile)["speed"])
+            self.assertGreater(speed.call_args.kwargs["unlock_chance"], 0)
+            attr.assert_not_called()
+
+    def test_fribbels_missing_owner_values_do_not_mark_gear_equipped(self):
+        gear = self.piece("Weapon", "SpeedSet", 0, ("Attack", 100), (5, 7, 4, 8))
+        invalid_ids = ("undefined", " UNDEFINED ", "0", "", "null", "None", None)
+        items = [{**gear, "id": i + 1, "ingameEquippedId": value, "equippedById": "123"}
+                 for i, value in enumerate(invalid_ids)]
+        items.extend([{**gear, "id": "worn", "ingameEquippedId": " 123 "},
+                      {**gear, "id": "legacy", "equippedById": "123"}])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gear.txt"
+            path.write_text(json.dumps({"items": items, "heroes": [{"ingameId": 123, "name": "Hero"}]}),
+                            encoding="utf-8")
+            rows = read_fribbels(path, include_hero_context=True)["items"]
+        self.assertTrue(all(not row["equipped"] and row["owner"] == "" for row in rows[:-2]))
+        self.assertTrue(all(row["equipped"] and row["owner"] == "Hero" for row in rows[-2:]))
+
+    def test_inventory_size_does_not_dilute_shared_shortages_or_inflate_budget(self):
+        build = {"category": "纯输出", "modes": ["RTA", "GVG"]}
+        builds = [{**build, "hero_id": f"hero-{n}",
+                   "sets": {"set4": ["ProtectionSet" if n < 3 else "SpeedSet"]}} for n in range(70)]
+        weapon = self.piece("Weapon", "SpeedSet", 15, ("Attack", 500), (20, 21, 13, 21))
+        guard = self.piece("Necklace", "ProtectionSet", 15, ("HealthPercent", 60), (20, 21, 16, 21))
+        # Unsupported low-level blanks test budget independence without thousands of redundant solves.
+        items = ([{**weapon, "id": n} for n in range(1500)] + [{**guard, "id": "guard"}] +
+                 [{**weapon, "id": f"blank-{n}", "enhance": 0, "level": 70} for n in range(1155)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gear.txt"
+            path.write_text(json.dumps({"items": items}), encoding="utf-8")
+            profile, _ = build_profile_from_gear_txt(path, builds, ["RTA", "GVG"], "balanced")
+        self.assertEqual(profile["meta"]["gear_count"], 2656)
+        self.assertGreater(profile["meta"]["target_hero_count"], 55)
+        gaps = {(gap["set"], gap["slot"]): gap for gap in shortage_summary(profile, 144)}
+        protection = gaps["ProtectionSet", "Necklace"]
+        self.assertEqual(protection["supply_at_meta"], 1)
+        self.assertGreater(protection["demand_k"], 1)
+        self.assertEqual(estimated_budgets(profile), dict(zip(POOLS, (8., 5.))))
+
+    def test_bulk_armor_classification_respects_double_crit(self):
+        armor = self.piece("Armor", "SpeedSet", 0, ("Defense", 50), (5, 7, 4, 8))
+        armor["substats"][-1]["type"] = "HealthPercent"
+        self.assertEqual(role_for_gear(armor), "纯输出")
+        armor["substats"][-1]["value"] = 35
+        self.assertEqual(role_for_gear(armor), "肉C / 斗士")
 
     def test_calibration_shortages_and_budget_stop_points(self):
         f = self.piece

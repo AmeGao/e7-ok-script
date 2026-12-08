@@ -1,21 +1,22 @@
-"""Account waterlines and the desktop workflow for one-step enhancement budgets."""
+"""In-app enhancement queue for the account's next material budget."""
 
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
+    QLabel, QListWidget, QProgressBar, QPushButton, QScrollArea, QSplitter,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
-from src.account_profile import POOLS, SLOT_NAMES, build_profile_from_gear_txt, shortage_summary
-from src.roi_report import POOL_NAMES, export_report, gear_label
+from src.account_profile import POOLS, SLOT_NAMES, build_profile_from_gear_txt, build_preset_profile, shortage_summary
+from src.roi_report import POOL_NAMES, estimated_budgets, export_report, gear_label
 from src.schema import PLAY_MODES, VALID_SETS
 
-STRATEGY_TAB = 4
+from .advice import decision_headline
+
 STAGE_LABELS = {
     "starter_pve": "开荒 · PVE", "mid_gvg": "发展期 · GVG",
     "late_pvp": "成熟账号 · PVP", "endgame_rta": "终局 · RTA",
@@ -42,241 +43,364 @@ class StrategyWorker(QThread):
             self.result = self.action(self._progress)
         except InterruptedError:
             pass
-        except Exception as exc:
-            self.error = str(exc)
+        except Exception as error:
+            self.error = str(error)
+
+
+class GearDetailPane(QScrollArea):
+    def __init__(self, factory, theme):
+        super().__init__()
+        self.factory = factory
+        self.theme = theme
+        self.setWidgetResizable(True)
+        self.setMinimumWidth(0)
+
+    def show_gear(self, gear=None, decision=None, item=None, *, empty="选择一件装备查看详情"):
+        previous = self.takeWidget()
+        if previous is not None:
+            previous.deleteLater()
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(6, 0, 4, 0)
+        if gear is None:
+            label = QLabel(empty)
+            label.setWordWrap(True)
+            self.theme.style(label, "color: %text_secondary%; padding: 16px;")
+            layout.addWidget(label)
+        else:
+            layout.addWidget(self.factory(gear, decision, item))
+        layout.addStretch()
+        self.setWidget(body)
 
 
 class StrategyPage(QWidget):
     profileUpdated = Signal(dict)
-    idle = Signal()
+    reportReady = Signal(object)
 
-    def __init__(self, cfg, updater, parent=None, *, theme):
-        super().__init__(parent)
-        self.updater = updater
-        self.profile = None
-        self.manager = None
+    def __init__(self, manager, profile, get_builds, detail_factory, import_gear, export_gear, *, theme):
+        super().__init__()
+        self.manager = manager
+        self.profile = profile
+        self.get_builds = get_builds
+        self.source = None
         self.job = None
-        self._completed = None
-        self._accept_after_calibration = None
+        self.report = None
+        self._pending = False
+        self._closing = False
+        self._rows = []
+        self._debounce = QTimer(self, singleShot=True, interval=300)
+        self._debounce.timeout.connect(self.refresh)
         root = QVBoxLayout(self)
-        root.setSpacing(10)
-        self.settings = QGroupBox("评估目标")
-        form = QFormLayout(self.settings)
-        self.enabled = QCheckBox("按账号缺口给出续强与止损建议")
-        self.enabled.setChecked(cfg.use_roi_engine)
-        form.addRow(self.enabled)
+        root.setContentsMargins(12, 10, 12, 10)
+        root.setSpacing(8)
+        flow = QHBoxLayout()
+        root.addLayout(flow)
+
+        archive = QGroupBox("存档")
+        source_layout = QVBoxLayout(archive)
+        self.summary = QLabel()
+        self.summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.summary.setWordWrap(True)
+        source_layout.addWidget(self.summary)
+        self.import_button = QPushButton("导入 gear.txt")
+        self.import_button.clicked.connect(import_gear)
+        self.offline_export = QPushButton("离线导出")
+        self.offline_export.clicked.connect(export_gear)
+        source_layout.addWidget(self.import_button)
+        source_layout.addWidget(self.offline_export)
+        source_layout.addStretch()
+        flow.addWidget(archive, 1)
+
+        target = QGroupBox("目标")
+        form = QFormLayout(target)
         modes = QHBoxLayout()
         self.modes = {mode: QCheckBox(mode) for mode in PLAY_MODES}
         for check in self.modes.values():
             modes.addWidget(check)
         modes.addStretch()
-        form.addRow("目标玩法", modes)
+        form.addRow(modes)
         self.goal = QComboBox()
         self.stage = QComboBox()
-        for key, title in GOAL_LABELS.items():
-            self.goal.addItem(title, key)
-        for key, title in STAGE_LABELS.items():
-            self.stage.addItem(title, key)
+        meta = profile["meta"]
+        for control, labels, selected in ((self.goal, GOAL_LABELS, meta["goal_mode"]),
+                                          (self.stage, STAGE_LABELS, meta["stage_preset"])):
+            for key, title in labels.items():
+                control.addItem(title, key)
+            control.setCurrentIndex(control.findData(selected))
+        for mode, check in self.modes.items():
+            check.setChecked(mode in meta["modes"])
+            check.toggled.connect(self._target_changed)
         form.addRow("强化偏好", self.goal)
         form.addRow("阶段预设", self.stage)
-        root.addWidget(self.settings)
-        self._set_preferences(cfg.account_stage, cfg.target_modes, cfg.goal_mode)
+        flow.addWidget(target, 1)
 
-        self.active = QGroupBox("当前水线")
-        current = QVBoxLayout(self.active)
-        self.summary = QLabel()
-        self.summary.setTextFormat(Qt.TextFormat.PlainText)
-        self.summary.setWordWrap(True)
-        current.addWidget(self.summary)
-        buttons = QHBoxLayout()
-        self.import_button = QPushButton("导入 Fribbels gear.txt 自动校准")
-        self.import_button.setObjectName("accentBtn")
-        self.import_button.clicked.connect(self.import_profile)
-        self.reset_button = QPushButton("恢复预设")
-        self.reset_button.clicked.connect(self.reset_profile)
-        for button in (self.import_button, self.reset_button):
-            buttons.addWidget(button)
-        buttons.addStretch()
-        current.addLayout(buttons)
-        root.addWidget(self.active)
-
-        self.planner = QGroupBox("本轮强化清单")
-        plan = QVBoxLayout(self.planner)
-        self.manual = QCheckBox("按实际可用预算生成清单（+0→+15 的经验等价份）")
-        plan.addWidget(self.manual)
-        budgets = QHBoxLayout()
+        budget = QGroupBox("预算")
+        form = QFormLayout(budget)
+        note = QLabel("填可把几件装备强到 +15 的材料量")
+        note.setWordWrap(True)
+        tooltip = "1 份 = 将一件 Lv85 装备从 +0 强到 +15 的经验。半份填 0.5；两类材料分开计算。"
+        note.setToolTip(tooltip)
+        form.addRow(note)
         self.budgets = {pool: QDoubleSpinBox() for pool in POOLS}
         for pool, spin in self.budgets.items():
             spin.setRange(0, 10000)
-            spin.setDecimals(3)
+            spin.setDecimals(2)
             spin.setSingleStep(.25)
-            spin.setEnabled(False)
-            self.manual.toggled.connect(spin.setEnabled)
-            budgets.addWidget(QLabel(POOL_NAMES[pool]))
-            budgets.addWidget(spin)
-        budgets.addStretch()
-        plan.addLayout(budgets)
-        self.report_button = QPushButton("生成当前背包 ROI 强化清单")
-        self.report_button.clicked.connect(self.generate_report)
-        plan.addWidget(self.report_button)
-        root.addWidget(self.planner)
+            spin.setKeyboardTracking(False)
+            spin.setToolTip(tooltip)
+            form.addRow(POOL_NAMES[pool], spin)
+        defaults = estimated_budgets(profile)
+        for pool, spin in self.budgets.items():
+            spin.setValue(meta.get("planning_budgets", defaults)[pool])
+            spin.valueChanged.connect(self._schedule)
+        self.html_button = QPushButton("导出 HTML")
+        self.html_button.setEnabled(False)
+        self.html_button.clicked.connect(self._export_html)
+        self.reset_budget = QPushButton("用阶段预算")
+        self.reset_budget.clicked.connect(self._reset_budgets)
+        tools = QHBoxLayout()
+        tools.addWidget(self.reset_budget)
+        tools.addWidget(self.html_button)
+        form.addRow(tools)
+        flow.addWidget(budget, 1)
+        self.goal.currentIndexChanged.connect(self._target_changed)
+        self.stage.currentIndexChanged.connect(self._stage_changed)
+
+        self.shortages = QLabel("优先补位：导入存档后显示")
+        self.shortages.setWordWrap(True)
+        theme.style(self.shortages, "color: %accent_text%; background: %accent_soft%; border-radius: 6px; padding: 5px 9px;")
+        root.addWidget(self.shortages)
+        progress_row = QHBoxLayout()
         self.progress = QProgressBar()
+        self.cancel = QPushButton("取消")
+        self.cancel.clicked.connect(self._cancel)
         self.progress.hide()
-        root.addWidget(self.progress)
+        self.cancel.hide()
+        progress_row.addWidget(self.progress, 1)
+        progress_row.addWidget(self.cancel)
+        root.addLayout(progress_row)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        theme.style(self.status, "color: %accent_text%;")
+        theme.style(self.status, "color: %text_secondary%; font-size: 13px;")
+        self.status.hide()
         root.addWidget(self.status)
-        root.addStretch()
 
-    def use_profile(self, manager, profile, error=""):
-        self.manager = manager
-        self.profile = profile
-        meta = profile["meta"]
-        self._set_preferences(meta["stage_preset"], meta["modes"], meta["goal_mode"])
-        self._refresh_summary()
-        if error:
-            self.status.setText(error)
+        results = QSplitter(Qt.Orientation.Horizontal)
+        self.tabs = QTabWidget()
+        self.lists = []
+        for title in ("装备石必点", "饰品石必点", "半成品止损"):
+            listing = QListWidget()
+            listing.currentRowChanged.connect(self._show_selected)
+            self.lists.append(listing)
+            self.tabs.addTab(listing, title)
+        self.tabs.currentChanged.connect(self._select_first)
+        results.addWidget(self.tabs)
+        self.detail = GearDetailPane(detail_factory, theme)
+        self.detail.show_gear(empty="导入存档后，这里显示强化建议和英雄推荐")
+        results.addWidget(self.detail)
+        results.setStretchFactor(1, 1)
+        results.setSizes([360, 490])
+        root.addWidget(results, 1)
+        self.set_archive(None)
 
-    def _set_preferences(self, stage, modes, goal):
-        for mode, check in self.modes.items():
-            check.setChecked(mode in modes)
-        self.goal.setCurrentIndex(max(0, self.goal.findData(goal)))
-        self.stage.setCurrentIndex(max(0, self.stage.findData(stage)))
-
-    def preferences(self):
-        return (self.stage.currentData(), [mode for mode, box in self.modes.items() if box.isChecked()],
-                self.goal.currentData())
-
-    def _refresh_summary(self):
-        meta = self.profile["meta"]
-        imported = meta["source"] == "gear_txt"
-        basis = f"已导入 {meta['gear_count']} 件 · +15 {meta['finished_count']} 件 · 半成品 {meta['partial_count']} 件" if imported else STAGE_LABELS[meta["stage_preset"]]
-        lines = [f"{basis}  |  {' / '.join(meta['modes'])} · {GOAL_LABELS[meta['goal_mode']]}",
-                 "  ·  ".join(f"{POOL_NAMES[key]}池线 {self.profile['pool_lambda'][key]:.2f}" for key in POOLS)]
-        if imported:
-            by_set = defaultdict(list)
-            for gap in shortage_summary(self.profile):
-                by_set[VALID_SETS[gap["set"]], gap["band"]].append(SLOT_NAMES[gap["slot"]])
-            gaps = "；".join(f"{name} {'、'.join(slots)}（{band}）" for (name, band), slots in by_set.items())
-            lines.extend(["池线以库存推定，未读取实际材料余额。", f"优先补位：{gaps or '当前没有待补位短板'}"])
+    def set_archive(self, inventory):
+        if inventory is None:
+            self.summary.setText("尚未导入 Fribbels 存档")
         else:
-            lines.append("未校准背包；按阶段预设评估单件。")
-        self.summary.setText("\n".join(lines))
-        self.report_button.setEnabled(imported)
+            snap = inventory.snapshot
+            self.summary.setText(f"已导入 {len(inventory.items)} 件\n{snap['source']}")
+            self.summary.setToolTip(snap.get("source_path", snap["source"]))
+        self._update_summary()
 
-    def _select_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "选择 Fribbels 装备存档", str(self.updater.root / "data"),
-                                              "Fribbels 存档 (*.txt *.json);;所有文件 (*)")
-        return Path(path) if path else None
-
-    def import_profile(self):
-        if not self.preferences()[1]:
-            self.status.setText("至少勾选一种目标玩法。")
+    def _update_summary(self):
+        meta = self.profile["meta"]
+        if not self.report or not self.source or not meta.get("updated_at"):
             return
-        path = self._select_file()
-        if path:
-            self._calibrate(path)
+        updated = datetime.fromisoformat(meta["updated_at"]).astimezone().strftime("%m-%d %H:%M")
+        self.summary.setText(f"已导入 {meta['gear_count']} 件\n清单更新于 {updated}")
+        self.summary.setToolTip(str(self.source))
 
-    def _calibrate(self, path, after=None, *, report_only=False):
-        stage, modes, goal = self.preferences()
+    def set_source(self, path, *, replaced=False):
+        path = Path(path)
+        if path != self.source or replaced:
+            self.source = path
+            self.report = None
+            self.reportReady.emit(None)
+            self._set_report(None)
+        self.refresh()
+
+    def show_status(self, message):
+        self.status.setText(message)
+        self.status.setVisible(bool(message))
+
+    def _stage_changed(self):
+        self._reset_budgets()
+
+    def _reset_budgets(self):
+        selected = {"meta": {"stage_preset": self.stage.currentData()}}
+        for pool, value in estimated_budgets(selected).items():
+            self.budgets[pool].setValue(value)
+        self._schedule()
+
+    def _target_changed(self):
+        self._schedule()
+
+    def _schedule(self):
+        if self.job is not None:
+            self._pending = True
+            self.job.requestInterruption()
+        self._debounce.start()
+
+    def refresh(self):
+        self._debounce.stop()
+        if self._closing:
+            return
+        if self.job is not None:
+            self._pending = True
+            self.job.requestInterruption()
+            return
+        self._pending = False
+        modes = [mode for mode, check in self.modes.items() if check.isChecked()]
         if not modes:
-            self.status.setText("至少勾选一种目标玩法。")
+            self.show_status("至少勾选一种目标玩法；当前建议保持不变。")
             return
-        budgets = {pool: spin.value() for pool, spin in self.budgets.items()} if report_only and self.manual.isChecked() else None
-        builds = self.updater.load_dist()["builds"]
-        self._accept_after_calibration = after
+        stage, goal = self.stage.currentData(), self.goal.currentData()
+        budgets = {pool: spin.value() for pool, spin in self.budgets.items()}
+        builds = self.get_builds()
+        path = self.source
+        if path is None:
+            try:
+                preset = build_preset_profile(stage, modes, goal, builds)
+                preset["meta"]["planning_budgets"] = budgets
+                self._publish(preset)
+            except (OSError, ValueError) as error:
+                self.show_status(f"未能保存目标：{error}")
+            else:
+                self.show_status("目标已生效。导入存档后可按账号库存生成清单。")
+            return
 
         def work(progress):
-            profile, report = build_profile_from_gear_txt(path, builds, modes, goal, progress,
-                                                          stage_preset=stage, budgets=budgets)
-            if report_only:
-                folder = self.updater.root / "data" / "reports" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-                export_report(report, folder)
-                return report, folder
-            return profile, report
+            return build_profile_from_gear_txt(path, builds, modes, goal, progress,
+                                               stage_preset=stage, budgets=budgets)
 
-        self._start(work, self._report_complete if report_only else self._calibration_complete)
-
-    def _start(self, work, complete):
-        self._completed = complete
         self.job = StrategyWorker(work, self)
         self.job.progress.connect(self._show_progress)
         self.job.finished.connect(self._finish)
-        for section in (self.settings, self.active, self.planner):
-            section.setEnabled(False)
         self.progress.setRange(0, 0)
         self.progress.show()
-        self.status.setText("正在分析装备和两套强化石池…")
+        self.cancel.setEnabled(True)
+        self.cancel.show()
+        self.show_status("正在校准账号水线与强化清单…")
         self.job.start()
 
     def _show_progress(self, done, total):
         self.progress.setRange(0, total)
         self.progress.setValue(done)
 
+    def _cancel(self):
+        self._pending = False
+        self._debounce.stop()
+        if self.job is not None:
+            self.job.requestInterruption()
+            self.cancel.setEnabled(False)
+
+    def shutdown(self):
+        self._closing = True
+        self._cancel()
+        if self.job is not None:
+            self.job.wait()
+
     def _finish(self):
         job = self.job
         self.job = None
-        self.progress.hide()
-        for section in (self.settings, self.active, self.planner):
-            section.setEnabled(True)
-        if job.isInterruptionRequested():
-            self.status.setText("已取消，保留此前生效的画像。")
-        elif job.error:
-            self.status.setText(f"未完成：{job.error}")
-        elif job.result:
-            try:
-                self._completed(*job.result)
-            except OSError as exc:
-                self.status.setText(f"未能保存：{exc}")
         job.deleteLater()
-        self.idle.emit()
+        self.progress.hide()
+        self.cancel.hide()
+        if self._closing:
+            return
+        if self._pending:
+            if not self._debounce.isActive():
+                self.refresh()
+            return
+        if job.isInterruptionRequested():
+            self.show_status("已取消，保留上次生效的建议。")
+        elif job.error:
+            self.show_status(f"清单刷新失败：{job.error}")
+        elif job.result:
+            profile, report = job.result
+            try:
+                self._publish(profile)
+            except OSError as error:
+                self.show_status(f"未能保存校准结果：{error}")
+                return
+            self._set_report(report)
+            self.reportReady.emit(report)
+            self._update_summary()
+            self.show_status(" · ".join(
+                f"{pool['name']}池线 {pool['pool_line']:.2f} / 下档用量 {pool['next_spend']:g} 份"
+                for pool in report["pools"].values()))
 
     def _publish(self, profile):
-        self.profile = profile
-        self._refresh_summary()
-        self.profileUpdated.emit(profile)
+        self.profile = self.manager.save(profile)
+        self.profileUpdated.emit(self.profile)
 
-    def _calibration_complete(self, profile, report):
-        self._publish(self.manager.save(profile))
-        head = [gear_label(pool["selected"][0]) for pool in report["pools"].values() if pool["selected"]]
-        self.status.setText("校准已生效。" + (f"  首选：{'；'.join(head)}" if head else " 当前没有满足池线的候选。"))
-        if self._accept_after_calibration:
-            self._accept_after_calibration()
+    def _set_report(self, report):
+        self.report = report
+        self.html_button.setEnabled(bool(report))
+        self._rows = ([report["pools"][pool]["selected"] for pool in POOLS] +
+                      [report["unfinished"]]) if report else [[], [], []]
+        gaps = []
+        by_set = defaultdict(list)
+        if report:
+            for entry in report["shortages"][:3]:
+                gaps.append(f"{VALID_SETS[entry['set']]} {SLOT_NAMES[entry['slot']]}（{entry['band']}）")
+            speed = self.profile["category_slot_gaps"].get("一速|Helmet", {})
+            if speed.get("gap", 0):
+                gaps.append("一速 头盔")
+            for entry in shortage_summary(self.profile, len(self.profile["set_slot_gaps"])):
+                by_set[VALID_SETS[entry["set"]]].append(
+                    f"{SLOT_NAMES[entry['slot']]} {entry['supply_at_meta']}/{entry['demand_k']:g}")
+        self.shortages.setText("优先补位：" + (" · ".join(gaps) or
+                             ("当前没有待补位短板" if report else "导入存档后显示")))
+        self.shortages.setToolTip(
+            "达标件数 / 目标件数<br>" +
+            "<br>".join(f"<b>{name}</b>　{' · '.join(parts)}" for name, parts in by_set.items())
+            if by_set else "")
+        for tab, (listing, rows, title) in enumerate(zip(self.lists, self._rows,
+                                      ("装备石必点", "饰品石必点", "半成品止损"))):
+            listing.blockSignals(True)
+            listing.clear()
+            for row in rows:
+                decision = row["decision"]
+                label = (f"{decision_headline(decision)} · ROI {decision['roi']:.2f}"
+                         if decision else "保留 · 词条不完整或超出模型")
+                listing.addItem(f"{gear_label(row)}\n{label}")
+            listing.blockSignals(False)
+            self.tabs.setTabText(tab, f"{title} {len(rows)}" if report else title)
+        self._select_first(self.tabs.currentIndex())
 
-    def reset_profile(self):
-        stage, modes, goal = self.preferences()
-        if not modes:
-            self.status.setText("至少勾选一种目标玩法。")
-            return False
-        try:
-            self._publish(self.manager.reset_to_preset(stage, modes, goal, self.updater.load_dist()["builds"]))
-        except OSError as exc:
-            self.status.setText(f"未能保存：{exc}")
-            return False
-        self.status.setText("已恢复阶段预设。装备库不受影响。")
-        return True
+    def _select_first(self, tab):
+        listing = self.lists[tab]
+        if listing.count() and listing.currentRow() < 0:
+            listing.setCurrentRow(0)
+        else:
+            self._show_selected(listing.currentRow())
 
-    def apply_preferences(self, accepted):
-        if self.job is not None:
+    def _show_selected(self, index):
+        if not self._rows or index < 0:
+            self.detail.show_gear(empty="本组没有候选" if self.report else "导入存档后，这里显示装备详情")
             return
-        stage, modes, goal = self.preferences()
-        meta = self.profile["meta"]
-        if not modes:
-            self.status.setText("至少勾选一种目标玩法。")
-        elif (stage, modes, goal) == (meta["stage_preset"], meta["modes"], meta["goal_mode"]):
-            accepted()
-        elif meta["source"] == "gear_txt":
-            self._calibrate(Path(meta["gear_path"]), after=accepted)
-        elif self.reset_profile():
-            accepted()
+        row = self._rows[self.tabs.currentIndex()][index]
+        self.detail.show_gear(row["gear"], row["decision"], row)
 
-    def generate_report(self):
-        if self.profile["meta"]["source"] == "gear_txt":
-            self._calibrate(Path(self.profile["meta"]["gear_path"]), report_only=True)
-
-    def _report_complete(self, report, folder):
-        names = " · ".join(f"{pool['name']} {len(pool['selected'])} 件" for pool in report["pools"].values())
-        self.status.setText(f"已导出 HTML / Markdown · {names} · 半成品 {len(report['unfinished'])} 件\n{folder}")
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+    def _export_html(self):
+        if self.report is None:
+            return
+        try:
+            folder = self.manager.path.parent / "reports" / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            (path,) = export_report(self.report, folder, ("html",))
+        except OSError as error:
+            self.show_status(f"无法导出 HTML：{error}")
+        else:
+            self.show_status(f"已导出：{path}")

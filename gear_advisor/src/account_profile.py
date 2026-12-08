@@ -8,21 +8,21 @@ from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
 
-from .gs_engine import FRIBBELS_WEIGHTS, MAIN_STATS_BY_SLOT, calc_fribbels_gs
+from .gs_engine import FLAT_STATS, FRIBBELS_WEIGHTS, MAIN_STATS_BY_SLOT, RIGHT_SLOTS, calc_fribbels_gs
 from .schema import DEFAULT_MODES, PLAY_MODES, SET2_KEYS, SET4_KEYS, VALID_CATEGORIES, VALID_SETS
 
 SLOTS = tuple(MAIN_STATS_BY_SLOT)
+PROFILE_VERSION = 2
 STAGES = {
     # finished GS floor, effective GS floor, account scope, equipment/accessory opportunity cost
-    "starter_pve": (52., 50., 8, .75, .95),
-    "mid_gvg": (58., 52., 14, 1.15, 1.50),
-    "late_pvp": (64., 54., 21, 1.60, 2.00),
-    "endgame_rta": (69., 57., 30, 2.05, 2.55),
+    "starter_pve": (52., 50., 14, .75, .95),
+    "mid_gvg": (58., 52., 32, 1.15, 1.50),
+    "late_pvp": (64., 54., 55, 1.60, 2.00),
+    "endgame_rta": (69., 57., 80, 2.05, 2.55),
 }
 GOALS = {"balanced": (1., 3.), "breadth": (1.35, 2.8), "ceiling": (.75, 3.4)}
 POOLS = ("equipment_charm_lambda", "accessory_charm_lambda")
 PVE_ONLY_SETS = {"RageSet", "UnitySet"}
-MIN_TARGETS_PER_SET_SLOT = .50
 SLOT_NAMES = dict(zip(SLOTS, ("武器", "头盔", "铠甲", "项链", "戒指", "鞋子")))
 
 ATK = "AttackPercent"
@@ -67,7 +67,8 @@ def role_for_gear(gear):
              stats.get("Defense", 0) * FRIBBELS_WEIGHTS["Defense"]) * .55
     crit = stats.get(CR, 0) > 0 and stats.get(CD, 0) > 0
     if crit:
-        return "肉C / 斗士" if bulk >= 8 else "纯输出"
+        offense = sum(stats.get(stat, 0) * FRIBBELS_WEIGHTS[stat] for stat in (CR, CD))
+        return "肉C / 斗士" if main in (HP, DEF) or bulk >= 1.20 * offense else "纯输出"
     if stats.get(ER, 0) >= 5 and stats.get(ER, 0) >= stats.get(EFF, 0) and bulk >= 4:
         return "高抗肉辅"
     if stats.get(EFF, 0) >= 5 and (stats.get("Speed", 0) >= 3 or atk < 10):
@@ -113,9 +114,11 @@ def _hero_groups(builds, modes, hero_rows):
 
 def _demand(groups, count, modes):
     categories, sets, benchmarks = Counter(), Counter(), defaultdict(list)
+    set_users = Counter()
     # Normalize alternatives to one hero. A 3-way list of backup sets is not 3 jobs.
     factor = count / max(1, len(groups))
     for group in groups:
+        alternatives = set()
         usage = sum(b.get("usage_rate", 1.) for b in group)
         for build in group:
             share = build.get("usage_rate", 1.) / usage
@@ -131,13 +134,15 @@ def _demand(groups, count, modes):
                     options -= PVE_ONLY_SETS
                 for option in options:
                     sets[option] += share * factor * set_size / (6 * len(options))
-    return categories, sets, benchmarks
+                alternatives.update(options)
+        set_users.update(alternatives)
+    return categories, sets, benchmarks, set_users
 
 
-def _line(values, demand, baseline):
+def _line(values, demand, baseline, *, min_rank=1):
     """The weakest item among the targeted slots, not the highest GS in the account."""
     ranked = sorted(values, reverse=True)
-    kth = max(1, ceil(demand))
+    kth = max(min_rank, ceil(demand))
     guard = ranked[kth - 1] if len(ranked) >= kth else baseline - min(4, (kth - len(ranked)) * 1.25)
     core = ranked[max(0, ceil(kth / 3) - 1)] if len(ranked) >= kth else baseline + 5
     return round(max(baseline - 6, guard), 1), round(max(guard + 4, baseline + 3, core), 1)
@@ -147,16 +152,16 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
     stage, modes, goal = preferences(stage, modes, goal)
     raw_floor, role_baseline, scope, equip, accessory = STAGES[stage]
     rows = snapshot["items"] if snapshot is not None else ()
+    finished = sum(row["gear"]["enhance"] == 15 for row in rows)
     hero_rows = snapshot.get("hero_rows", ()) if snapshot is not None else ()
     groups, owned_count = _hero_groups(builds, modes, hero_rows)
-    scope = min(owned_count, scope) if owned_count else scope
+    scope = max(scope, min(round(scope * 1.6), finished // 18))
     scope = max(1, round(scope * {"balanced": 1., "breadth": 1.20, "ceiling": .75}[goal]))
     if owned_count:
         scope = min(owned_count, scope)
-    demand, set_demand, benchmarks = _demand(groups, scope, modes)
+    demand, set_demand, benchmarks, set_users = _demand(groups, scope, modes)
     role_supply, set_supply = defaultdict(list), defaultdict(list)
     combos = defaultdict(lambda: {"finished": 0, "blanks": 0})
-    finished = sum(row["gear"]["enhance"] == 15 for row in rows)
     blanks = sum(row["gear"]["enhance"] == 0 for row in rows)
     for row in rows:
         gear = row["gear"]
@@ -171,8 +176,9 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
             role = role_for_gear(gear)
             value = effective_gs(gear, role)
             slot = gear["gear"]
-            role_supply[role, slot].append(value)
-            set_supply[gear["set"], slot].append((calc_fribbels_gs(gear["substats"]), value))
+            if slot not in RIGHT_SLOTS or gear["main"]["type"] not in FLAT_STATS:
+                role_supply[role, slot].append(value)
+                set_supply[gear["set"], slot].append((calc_fribbels_gs(gear["substats"]), value))
             if slot != "Boots":
                 speed = next((s["value"] for s in gear["substats"] if s["type"] == "Speed"), 0)
                 if speed >= 18:
@@ -189,7 +195,7 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
             observed = benchmarks.get(role)
             community = round(max(role_floor, min(role_floor + 7, median(observed))), 1) if observed and not speed else role_floor
             values = role_supply[role, slot]
-            guard, core = _line(values, k, role_floor) if snapshot is not None and k else (role_floor, role_floor + 5)
+            guard, core = _line(values, k, role_floor, min_rank=3) if snapshot is not None and k else (role_floor, role_floor + 5)
             if speed:
                 core = max(22., guard + 2, core - 1)
                 guard = max(18., guard)
@@ -205,12 +211,19 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
             }
         for set_key in VALID_SETS:
             k = round(set_demand[set_key], 2)
+            # Keep a spare for gear shared by several target heroes. A set
+            # appearing on just one alternative build is not a shared need.
+            mature = stage in ("late_pvp", "endgame_rta")
+            shared_need = (k >= .5 and set_users[set_key] >= 2 or
+                           mature and k >= .2 and set_users[set_key] >= 4)
+            if shared_need and mature:
+                k = max(k, 2.)
             available = set_supply[set_key, slot]
             supplied = sum(gs >= raw_floor for gs, _ in available)
             coverage = supplied / k if k else None
             # A fractional alternative on a single community build is not
             # enough demand to justify chasing an otherwise niche set.
-            active = k >= MIN_TARGETS_PER_SET_SLOT or (k > 0 and set_key in PVE_ONLY_SETS and "PVE" in modes)
+            active = k >= 1. or shared_need or (k > 0 and set_key in PVE_ONLY_SETS and "PVE" in modes)
             if not k:
                 mult, band = .84, "非目标套装"
             elif not active:
@@ -225,17 +238,18 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
                 mult, band = 1., "均衡"
             else:
                 mult, band = max(.72, .90 - .08 * (coverage - 1.25)), "溢出"
-            set_gate = _line([value for _, value in available], k, role_baseline)[0] if active and snapshot is not None else role_baseline
+            set_gate = _line([value for _, value in available], k, role_baseline, min_rank=2)[0] if active and snapshot is not None else role_baseline
             sets[f"{set_key}|{slot}"] = {
                 "demand_k": k, "supply_at_meta": supplied, "coverage": round(coverage, 3) if coverage is not None else None,
                 "set_gatekeeper": round(set_gate, 1), "set_mult": round(mult, 3), "band": band, "active": active,
             }
     return {
-        "meta": {"source": "gear_txt" if snapshot is not None else "preset", "modes": modes, "goal_mode": goal,
+        "meta": {"version": PROFILE_VERSION, "source": "gear_txt" if snapshot is not None else "preset",
+                 "modes": modes, "goal_mode": goal,
                  "stage_preset": stage, "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  "gear_count": len(rows), "finished_count": finished, "blank_count": blanks,
                  "partial_count": len(rows) - finished - blanks, "matched_heroes": owned_count,
-                 "target_hero_count": scope, "budget_basis": "库存推定；不是实际材料余额" if snapshot is not None else "阶段预设"},
+                 "target_hero_count": scope, "budget_basis": "阶段试炼窗口；不是实际材料余额"},
         "category_slot_gaps": categories, "set_slot_gaps": sets, "combo_inventory": dict(combos),
         "pool_lambda": dict(zip(POOLS, (equip, accessory))),
     }

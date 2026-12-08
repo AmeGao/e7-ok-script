@@ -10,7 +10,7 @@ import numpy as np
 
 from .account_profile import GOALS, ROLE_WEIGHTS, combo_key, effective_gs, pool_key, role_for_gear
 from .gs_engine import (
-    FRIBBELS_WEIGHTS, LV88_ROLL_BOUNDS, RIGHT_SLOTS, ROLL_BOUNDS,
+    FLAT_STATS, FRIBBELS_WEIGHTS, LV88_ROLL_BOUNDS, RIGHT_SLOTS, ROLL_BOUNDS,
     _validate_with_roll_level, calc_fribbels_gs, completed_upgrades, forbidden_substats,
 )
 from .schema import VALID_SETS
@@ -204,56 +204,72 @@ def _roll_histories(subs, stage, roll_level, rank):
 
 # Use half-GS buckets; keep the exact Fribbels formula in the owning evaluator.
 BUCKET = .5
-MAX_BUCKET = 420
-POINTS = np.arange(MAX_BUCKET + 1)
 
 
 def _bucket(value):
     return int(round(value / BUCKET))
 
 
+@lru_cache(maxsize=4096)
+def _stat_gains(stat, weight, old, new, roll_level, rank, reforge):
+    increments = defaultdict(float)
+    ref = ROLL_BOUNDS[stat]["reforge"] if reforge else (0,) * 6
+    extra = ref[new] - (ref[old] if old >= 0 else 0)
+    for delta, chance in _roll_options(stat, roll_level, rank):
+        increments[_bucket((delta + extra) * weight)] += chance
+    return tuple(increments.items())
+
+
+@lru_cache(maxsize=4096)
+def _stat_transition(gains, core):
+    deltas, probabilities = zip(*gains)
+    grid = np.arange(core + 1, dtype=np.intp)[:, None] + deltas
+    return np.minimum(grid, core), np.array(probabilities)
+
+
 @lru_cache(maxsize=384)
 def _stat_table(stats, current, counts, unlock, roll_level, rank, reforge, gate, core, reward, price, synergy):
     """One backward solve; roll counters are included to price reforge increments."""
-    def gain(stat, old, new, delta):
-        ref = ROLL_BOUNDS[stat]["reforge"] if reforge else (0,) * 6
-        return _bucket((delta + ref[new] - (ref[old] if old >= 0 else 0)) * weight_map[stat])
-
     weight_map = dict(stats)
-    paid_gate = gate * BUCKET
-    paid_core = core * BUCKET
+    # Once above the core line, more GS cannot alter a decision.
+    points = np.arange(core + 1)
+    at_gate, at_core = points >= gate, points >= core
+    reward_curve = np.where(at_core, reward[1], np.where(at_gate, reward[0], 0.)) * synergy
+    terminal_keep = reward_curve > price * _sale(15)
+    terminal = np.stack((np.where(terminal_keep, reward_curve, 0.), np.zeros_like(points),
+                         np.where(terminal_keep, 0., _sale(15)), terminal_keep & at_gate,
+                         terminal_keep & at_core))
+    no_keep = np.zeros(len(points), dtype=bool)
 
     @lru_cache(maxsize=None)
     def step(stage, names, rolls):
         if stage == 15:
-            points = POINTS * BUCKET
-            reward_curve = np.where(points >= paid_core, reward[1], np.where(points >= paid_gate, reward[0], 0.))
-            # The bonus is for one usable item, not a sum of two independent item values.
-            reward_curve = reward_curve * synergy
-            keep = reward_curve > price * _sale(stage)
-            optimum = np.stack((np.where(keep, reward_curve, 0.), np.zeros_like(points),
-                                np.where(keep, 0., _sale(stage)), keep & (points >= paid_gate), keep & (points >= paid_core)))
-            return optimum, optimum, keep, None
-        projected = np.zeros((5, len(POINTS)), dtype=float)
+            return terminal, terminal, terminal_keep, None
+        stop = np.array([0., 0., _sale(stage), 0., 0.])[:, None]
+        # If even guaranteed core gear cannot repay all remaining material,
+        # stopping dominates every path. The root's forced roll is still priced.
+        if stage != current and reward[1] * synergy <= price * (1 - _sale(stage)):
+            return np.broadcast_to(stop, terminal.shape), None, no_keep, None
+        projected = np.zeros((5, len(points)), dtype=float)
         if rank == "Heroic" and stage == 9 and len(names) == 3:
-            choices = ((st, gain(st, -1, 0, delta), p / len(unlock)) for st in unlock
-                       for delta, p in _roll_options(st, roll_level, rank))
-            for stat, delta, probability in choices:
-                best, *_ = step(stage + 3, names + (stat,), rolls + (0,))
-                projected += probability * best[:, np.minimum(POINTS + delta, MAX_BUCKET)]
+            children = ((stat, -1, names + (stat,), rolls + (0,)) for stat in unlock)
+            n_options = len(unlock)
         else:
-            for n, (stat, previous) in enumerate(zip(names, rolls)):
-                next_counts = rolls[:n] + (previous + 1,) + rolls[n + 1:]
-                best, *_ = step(stage + 3, names, next_counts)
-                increments = defaultdict(float)
-                for delta, p in _roll_options(stat, roll_level, rank):
-                    increments[gain(stat, previous, previous + 1, delta)] += p / len(names)
-                for delta, probability in increments.items():
-                    projected += probability * best[:, np.minimum(POINTS + delta, MAX_BUCKET)]
+            children = ((stat, prev, names, rolls[:i] + (prev + 1,) + rolls[i + 1:])
+                        for i, (stat, prev) in enumerate(zip(names, rolls)))
+            n_options = len(names)
+        for stat, previous, next_names, next_counts in children:
+            best, *_ = step(stage + 3, next_names, next_counts)
+            gains = _stat_gains(stat, weight_map[stat], previous, previous + 1, roll_level, rank, reforge)
+            if len(gains) == 1 and gains[0][0] == 0:
+                projected += best
+            else:
+                lookup, probability = _stat_transition(gains, core)
+                projected += best[:, lookup] @ probability
+        projected /= n_options
         projected[1] += STEP_COST[stage]
         keep = projected[0] - price * (projected[1] - projected[2]) > price * _sale(stage) + 1e-10
-        stop = np.array([0., 0., _sale(stage), 0., 0.])
-        optimum = np.where(keep, projected, stop[:, None])
+        optimum = np.where(keep, projected, stop)
         if stage != current:
             return optimum, projected, keep, None
         if rank == "Heroic" and stage == 9 and len(names) == 3:
@@ -261,8 +277,10 @@ def _stat_table(stats, current, counts, unlock, roll_level, rank, reforge, gate,
         else:
             future = [step(stage + 3, names, rolls[:n] + (r+1,) + rolls[n+1:])[2] for n, r in enumerate(rolls)]
         # A line is advertised only if it works for all compatible next states.
-        possible = np.flatnonzero(np.logical_and.reduce(future))
-        return optimum, projected, keep, int(possible[0]) if len(possible) else None
+        safe = np.flatnonzero(np.logical_and.reduce(future))
+        possible = np.flatnonzero(np.logical_or.reduce(future))
+        return optimum, projected, keep, (int(safe[0]) if len(safe) else None,
+                                           int(possible[0]) if len(possible) else None)
 
     names = tuple(stat for stat, _ in stats if stat not in unlock)
     result = step(current, names, counts)
@@ -277,26 +295,31 @@ def evaluate_stat_stopping(gear, enriched, *, gate, core, category, lambda_, rew
     roll_level = roll_level or gear["level"]
     reforge = gear["level"] == 85 and gear.get("reforgeable", True)
     weights = ROLE_WEIGHTS[category]
-    names = tuple(x["type"] for x in enriched)
+    order = sorted(range(len(enriched)), key=lambda i: enriched[i]["type"])
+    names = tuple(enriched[i]["type"] for i in order)
     unlock = tuple(sorted(set(ROLL_BOUNDS) - set(names) - forbidden_substats(gear["gear"], gear["main"]["type"]))) if rank == "Heroic" and stage < 12 else ()
     stats = tuple((stat, round(FRIBBELS_WEIGHTS[stat] * weights.get(stat, 0.), 5)) for stat in names + unlock)
-    values = [x["value"] for x in enriched]
+    values = [enriched[i]["value"] for i in order]
     if histories is None:
         histories = _roll_histories(enriched, stage, roll_level, rank)
     projected = np.zeros(5)
-    lines = []
-    for rolls, probability in histories:
-        curve, next_line = _stat_table(stats, stage, rolls, unlock, roll_level, rank, reforge,
-                                       ceil(gate / BUCKET), ceil(core / BUCKET),
-                                       tuple(v * multiplier for v in reward), lambda_, synergy)
+    safe_lines, possible_lines = [], []
+    for history, probability in histories:
+        rolls = tuple(history[i] for i in order)
+        curve, (safe, possible) = _stat_table(stats, stage, rolls, unlock, roll_level, rank, reforge,
+                                             ceil(gate / BUCKET), ceil(core / BUCKET),
+                                             tuple(v * multiplier for v in reward), lambda_, synergy)
         points = sum((value + (ROLL_BOUNDS[stat]["reforge"][rolled] if reforge else 0)) * weight
                      for value, (stat, weight), rolled in zip(values, stats, rolls))
-        projected += probability * curve[:, min(MAX_BUCKET, _bucket(points))]
-        lines.append(round(next_line * BUCKET, 1) if next_line is not None else None)
+        projected += probability * curve[:, min(curve.shape[1] - 1, _bucket(points))]
+        safe_lines.append(safe)
+        if possible is not None:
+            possible_lines.append(possible)
     outcome = Outcome(*map(float, projected))
     metrics = _metrics(outcome, stage, lambda_)
     return {**metrics, "p_gate": outcome.p_gate, "p_core": outcome.p_core, "stat_roi": metrics["roi"],
-            "min_gs_next": max(lines) if lines and all(line is not None for line in lines) else None}
+            "min_gs_next": max(safe_lines) * BUCKET if safe_lines and None not in safe_lines else None,
+            "min_possible_gs_next": min(possible_lines) * BUCKET if possible_lines else None}
 
 
 def evaluate_roi_decision(gear, profile, *, validated=None):
@@ -324,18 +347,21 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
         gate = (1 - alpha) * gate + alpha * set_gap["set_gatekeeper"]
     core = max(gate + 4, cat_gap["core_gs"])
     multiplier = cat_gap["gap_mult"] * set_gap["set_mult"] * (1.15 if rare else 1.)
-    histories = _roll_histories(subs, stage, roll_level, rank)
-    if not histories:
+    flat_right = slot in RIGHT_SLOTS and gear["main"]["type"] in FLAT_STATS
+    spd = next(((i, s["value"]) for i, s in enumerate(subs) if s["type"] == "Speed"), (None, 0))
+    can_test_speed = slot != "Boots" and (spd[1] or rank == "Heroic" and stage < 12)
+    histories = _roll_histories(subs, stage, roll_level, rank) if not flat_right or can_test_speed else ()
+    if not histories and (not flat_right or can_test_speed):
         return None
-    attr = evaluate_stat_stopping(
+    attr = {"stat_roi": 0., "should_continue": False, "p_gate": 0., "p_core": 0., "exp_cost": 0.,
+            "gross_exp_cost": 0., "min_gs_next": None, "min_possible_gs_next": None} if flat_right else evaluate_stat_stopping(
         gear, subs, gate=gate, core=core, category=category, lambda_=price,
         multiplier=multiplier, reward=GOALS[profile["meta"]["goal_mode"]],
         roll_level=roll_level, histories=histories,
     )
     speed_options = None
-    spd = next(((i, s["value"]) for i, s in enumerate(subs) if s["type"] == "Speed"), (None, 0))
     speed_gap = profile["category_slot_gaps"][f"一速|{slot}"]
-    if slot != "Boots" and (spd[1] or rank == "Heroic" and stage < 12):
+    if can_test_speed:
         goals = (max(18, ceil(speed_gap["gatekeeper_gs"])), max(20, ceil(speed_gap["core_gs"])))
         legal = set(ROLL_BOUNDS) - {s["type"] for s in subs} - forbidden_substats(slot, gear["main"]["type"])
         unlock_chance = 1 / len(legal) if "Speed" in legal else 0.
@@ -386,26 +412,39 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
                 reason = "这档用来测速。强化后重新截图看是否继续。"
         else:
             line = attr["min_gs_next"]
-            reason = f"成品达标率 {attr['p_gate']:.1%}。"
+            possible = attr["min_possible_gs_next"]
+            reason = f"成品达标率 {attr['p_gate']:.1%}"
+            if set_gap["band"] in ("极缺", "偏紧"):
+                reason += f" · {VALID_SETS[set_key]}缺口部位"
+            reason += "。"
             if next_stage < 15:
-                reason += (f"强化后参考 {line:g} 有效 GS 续强。" if line is not None
-                           else "强化后重新截图看下一档。")
+                if line is not None and line == possible:
+                    reason += f"到 +{next_stage} 后，≥{line:g} 有效 GS 可续，否则停。"
+                elif line is not None:
+                    reason += f"到 +{next_stage} 后，≥{line:g} 有效 GS 可续，<{possible:g} 就停；中间值重新识别。"
+                elif possible is not None:
+                    reason += f"到 +{next_stage} 后，<{possible:g} 有效 GS 就停，否则重新识别。"
+                else:
+                    reason += "强化后重新截图看下一档。"
         code = "SPEED_CHECK" if take_speed and not dual else ("MUST_PUSH" if roi >= 1.15 * price else "CONTINUE")
     else:
         solid_base = max(calc_fribbels_gs(subs) / (4 + completed_upgrades(rank, stage)),
                          sum(min(s["value"], ROLL_BOUNDS[s["type"]]["maxR"]) * FRIBBELS_WEIGHTS[s["type"]] for s in subs) / 4)
-        reset = (enhance in (6, 9, 12) and active_set and solid_base >= 6 and
+        reset = (not flat_right and enhance in (6, 9, 12) and active_set and solid_base >= 6 and
                  (rare or set_gap["set_mult"] >= 1.35))
         code = "LOCK_RESET" if reset else "STOP_SELL"
-        if reset:
+        if flat_right and (slot == "Boots" or spd[1] < 18):
+            headline, reason = "停手", ("固定主属性鞋不值得再投石。" if slot == "Boots"
+                                         else "固定主属性只考虑测速，当前测速收益不足。")
+        elif reset:
             headline, reason = "锁定", "先停手，符合重置条件时再用重置石。"
         elif (rare or (profile["meta"]["stage_preset"] == "starter_pve" and rank == "Heroic")
               or effective_gs(gear, category) >= gate or (slot != "Boots" and spd[1] >= 18)):
             headline, reason = "保留", "可留作补位，这档不投强化石。"
         elif stage == 0:
-            headline, reason = "停手", "先维持 +0，没有其他用途再分解。"
+            headline, reason = "停手", "先维持 +0，把材料留给更有潜力的胚子。"
         else:
-            headline, reason = "停手", f"不强 +{next_stage}，没有其他用途再出售。"
+            headline, reason = "停手", f"续强不如开新胚划算，不投 +{next_stage}。"
     return {
         "code": code, "action": f"{headline} · {reason}", "headline": headline, "reason": reason,
         "category": category, "route": label, "dual": dual,

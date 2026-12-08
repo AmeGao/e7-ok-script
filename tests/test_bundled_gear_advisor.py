@@ -1,3 +1,4 @@
+import json
 import sys
 import tempfile
 import time
@@ -23,6 +24,8 @@ class BundledGearAdvisorTest(unittest.TestCase):
         if str(bundle) not in sys.path:
             sys.path.append(str(bundle))
         from app.main import GlobalHotkeyManager
+        from app.settings_dialog import SettingsDialog
+        from src.account_profile import AccountProfileManager, POOLS, build_preset_profile
 
         # Keep the offline replay independent of personal inventory and screenshots.
         frame = Image.new("RGB", (1280, 720), "#151b26")
@@ -37,6 +40,11 @@ class BundledGearAdvisorTest(unittest.TestCase):
             isolated_root = Path(temp)
             raw = isolated_root / "data" / "raw"
             raw.mkdir(parents=True)
+            legacy = build_preset_profile("late_pvp", ["RTA", "GVG"], "balanced", [])
+            legacy["meta"].pop("version")
+            legacy["meta"].update(source="gear_txt", gear_path=str(isolated_root / "old.txt"),
+                                  planning_budgets=dict(zip(POOLS, (53.8, 44.1))))
+            AccountProfileManager(isolated_root).save(legacy)
             for name in ("hero_clusters_seed.json", "hero_names_zh.json", "herodata.json", "zh_hero_names.json"):
                 copyfile(bundle / "data" / "raw" / name, raw / name)
             tab = GearAdvisorTab()
@@ -49,6 +57,19 @@ class BundledGearAdvisorTest(unittest.TestCase):
             try:
                 self.assertGreater(tab.panel.library["build_count"], 0)
                 self.assertFalse(tab.panel._hud.is_enabled())
+                self.assertEqual([tab.panel.strategy_page.budgets[pool].value() for pool in POOLS], [8., 5.])
+                for page, index in zip(tab.panel.nav_buttons, (0, 1, 2)):
+                    page.click()
+                    self.assertEqual(tab.panel.pages.currentIndex(), index)
+                    self.assertEqual(tab.panel.actions.currentIndex(), index)
+                self.assertIs(tab.panel.pages.widget(1), tab.panel.strategy_page)
+                self.assertIs(tab.panel.pages.widget(2), tab.panel.inventory_page)
+                settings = SettingsDialog(tab.panel.cfg, tab.panel.updater, parent=tab.panel, embedded=True)
+                try:
+                    self.assertEqual([settings.tabs.tabText(i) for i in range(settings.tabs.count())],
+                                     ["常规与热键", "数据底座更新", "自定义流派", "备份与回滚"])
+                finally:
+                    settings.deleteLater()
                 rect = {"left": 0, "top": 0, "width": frame.width, "height": frame.height}
                 with patch.object(tab.capture_source, "request"):
                     tab.panel.trigger_capture()
@@ -64,5 +85,43 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 self.assertEqual((card.last_gear["level"], card.last_gear["enhance"]), (85, 3))
                 self.assertTrue(card.last_eval["valid"])
                 self.assertIn("roi_decision", card.last_eval)
+                self.assertEqual(tab.panel.pages.currentIndex(), 0)
+                self.assertTrue(card._expanded)
+                self.assertTrue(tab.panel.filter_bar.isHidden())
+
+                path = isolated_root / "gear.txt"
+                gear = {**card.last_gear, "id": "weapon", "ingameEquippedId": "undefined"}
+                gear = {key: value for key, value in gear.items() if not key.startswith("_")}
+                path.write_text(json.dumps({"items": [gear]}), encoding="utf-8")
+                tab.panel.btn_strategy.click()
+                tab.panel._calculate_inventory(path)
+                strategy = tab.panel.strategy_page
+                until = time.monotonic() + 10
+                while strategy.report is None and time.monotonic() < until:
+                    app.processEvents()
+                    time.sleep(.02)
+                self.assertIsNotNone(strategy.report, strategy.status.text())
+                self.assertEqual(strategy.report["rows"][0]["id"], "weapon")
+                strategy.tabs.setCurrentIndex(2)
+                self.assertEqual(strategy.lists[2].currentRow(), 0)
+                self.assertIn("副属性", strategy.detail.widget().layout().itemAt(0).widget().lbl_stats.text())
+                strategy.html_button.click()
+                self.assertEqual(len(list((isolated_root / "data/reports").glob("*/强化清单.html"))), 1)
+
+                strategy.budgets[POOLS[0]].setValue(0)
+                previous = strategy.report
+                until = time.monotonic() + 10
+                while strategy.report is previous and time.monotonic() < until:
+                    app.processEvents()
+                    time.sleep(.02)
+                self.assertIsNot(strategy.report, previous, strategy.status.text())
+                self.assertEqual(strategy.report["pools"][POOLS[0]]["budget"], 0)
+                self.assertEqual(strategy.report["pools"][POOLS[0]]["selected"], [])
+                tab.panel.btn_inventory.click()
+                inventory_page = tab.panel.inventory_page
+                self.assertEqual(inventory_page.model.rowCount(), 1)
+                self.assertEqual(inventory_page.model.rows[0][1], strategy.report["rows"][0]["decision"])
+                inventory_page.slot.setCurrentIndex(inventory_page.slot.findData("Ring"))
+                self.assertEqual(inventory_page.model.rowCount(), 0)
             finally:
                 tab.dispose()
