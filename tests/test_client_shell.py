@@ -33,7 +33,9 @@ from app.overlay_ui import MODERN_QSS, MainOverlayWindow
 from app.settings_dialog import SettingsDialog
 from app.strategy_ui import StrategyPage
 from app.theme import AdvisorTheme, SEMANTIC_TONES
-from src.account_profile import AccountProfileManager, POOLS, build_preset_profile
+from src.account_profile import AccountProfileManager, POOLS, build_preset_profile, pool_key
+from src.roi_report import _report
+from src.schema import SLOTS
 from src.updater import DataFoundationUpdater
 
 
@@ -41,6 +43,19 @@ def process_for(milliseconds):
     loop = QEventLoop()
     QTimer.singleShot(milliseconds, loop.quit)
     loop.exec()
+
+
+def queue_row(gear, roi, *, code="CONTINUE"):
+    return {"id": gear["id"], "queue_id": gear["id"], "gear": gear, "slot": gear["gear"],
+            "set": gear["set"], "level": gear["level"], "enhance": gear["enhance"],
+            "decision": {"code": code, "pool": pool_key(gear), "roi": roi, "surplus": 1,
+                         "next_cost": .07, "gross_exp_cost": .1, "headline": "强化到 +6",
+                         "action": "强化到 +6", "reason": "属性达标，试下一档。",
+                         "p_gate": .8, "set_band": "均衡"}}
+
+
+def queue_report(profile, rows):
+    return _report({"source": "gear.txt"}, profile, rows, dict.fromkeys(POOLS, 5.), "阶段试炼预算")
 
 
 class ShellHarness(QWidget):
@@ -80,11 +95,15 @@ class ClientShellTest(unittest.TestCase):
             profile["set_slot_gaps"]["SpeedSet|Helmet"].update(demand_k=6, supply_at_meta=1,
                                                               active=True, primary=True, band="极缺")
             AccountProfileManager(root).save(profile)
-            report = {"meta": profile["meta"], "pools": dict(zip(POOLS, ({"selected": [1, 2]}, {"selected": [3]}))),
-                      "unfinished": [4, 5, 6, 7]}
+            rows = [queue_row({"id": tag, "gear": slot, "set": "SpeedSet", "level": 85, "enhance": 3}, priority)
+                    for tag, slot, priority in (("a", "Weapon", 2), ("b", "Helmet", 3),
+                                                ("c", "Ring", 5), ("d", "Boots", 1))]
+            report = queue_report(profile, rows)
             save_queue_summary(root, report)
-            meta, gaps, counts = overview_data(root)
-            self.assertEqual((meta["gear_count"], gaps[0]["slot"], counts), (2629, "Helmet", [2, 1, 4]))
+            meta, gaps, summary = overview_data(root)
+            self.assertEqual((meta["gear_count"], gaps[0]["slot"], summary["total"]), (2629, "Helmet", 4))
+            self.assertEqual(tuple(summary["slot_counts"]), SLOTS)
+            self.assertEqual([pick["id"] for pick in summary["top_picks"]], ["c", "b", "a"])
 
             game = SimpleNamespace(exists=True, pos_valid=True, real_width=1920, real_height=1080,
                                    get_capture_origin=lambda: (0, 0))
@@ -112,11 +131,13 @@ class ClientShellTest(unittest.TestCase):
                     self.assertIn("1920×1080", home.connection.text())
                     self.assertIn("2,629", home.waterline.text())
                     self.assertIn("速度套 · 头盔", home.gaps.text())
-                    self.assertEqual(home.material_supply.text(), "装备石：正常 · 饰品石：紧缺")
-                    self.assertIn("待核查 4 件", home.queue_note.text())
-                    self.assertGreaterEqual(home.queue_note.height(), home.queue_note.sizeHint().height())
+                    self.assertEqual(home.material_supply.text(), "材料宽裕度：紧缺")
+                    self.assertIn("待核查 4 件", home.unfinished_entry.text())
+                    self.assertEqual([button.pick["id"] for button in home.top_picks], ["c", "b", "a"])
+                    self.assertEqual(home.queue_slots["Ring"].text(), "戒指 1 件")
+                    self.assertTrue(home.queue_slots["Armor"].property("quiet"))
                     clickable = [card for card in home.findChildren(SurfaceCard) if card.open_on_click]
-                    self.assertEqual(len(clickable), 2)
+                    self.assertEqual(len(clickable), 1)
                     self.assertTrue(all(card.cursor().shape() == Qt.CursorShape.PointingHandCursor for card in clickable))
                     tile = home._tiles["FireAdventUpperOneRun"]
                     self.assertEqual(tile.status.text(), "运行中")
@@ -127,6 +148,17 @@ class ClientShellTest(unittest.TestCase):
                         home.inventory_button.click()
                         self.assertIs(host.pages.currentWidget(), advisor)
                         open_view.assert_called_once_with(2, None)
+                    for button, target in (
+                        (home.top_picks[0], ("Ring", "c", False)),
+                        (home.queue_slots["Armor"], ("Armor", None, False)),
+                        (home.unfinished_entry, (None, None, True)),
+                        (home.all_queue_entry, (None, None, False)),
+                    ):
+                        host.switch_to(home)
+                        with patch.object(advisor, "open_queue") as open_queue:
+                            button.click()
+                            self.assertIs(host.pages.currentWidget(), advisor)
+                            open_queue.assert_called_once_with(slot=target[0], item_id=target[1], unfinished=target[2])
                     host.switch_to(home)
                     home.toast_switch.click()
                     self.assertFalse(advisor.preferences().single_gear_toast)
@@ -156,7 +188,7 @@ class ClientShellTest(unittest.TestCase):
             host_theme.changed.emit()
             refresh.assert_called_once_with(home.theme)
 
-    def test_material_selectors_rebase_on_stage_and_persist(self):
+    def test_global_material_selector_rebases_on_stage_and_persists(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             source = root / "gear.txt"
@@ -170,33 +202,77 @@ class ClientShellTest(unittest.TestCase):
             manager = AccountProfileManager(root)
             profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
             # An old numeric budget must not masquerade as a new user-selected supply level.
-            profile["meta"].pop("pool_supply")
+            profile["meta"]["pool_supply"] = dict(zip(POOLS, ("ample", "tight")))
             profile["meta"]["planning_budgets"] = dict(zip(POOLS, (2., 20.)))
             manager.save(profile)
             page = StrategyPage(manager, manager.load(), list, lambda *_: QWidget(), Mock(), Mock(), theme=AdvisorTheme())
             self.addCleanup(page.deleteLater)
-            equip, accessory = (page.pool_supply[pool] for pool in POOLS)
+            choice = page.pool_supply
             try:
-                self.assertEqual((equip.currentData(), accessory.currentData()), ("normal", "normal"))
-                equip.setCurrentIndex(equip.findData("ample"))
-                accessory.setCurrentIndex(accessory.findData("tight"))
-                supply = dict(zip(POOLS, ("ample", "tight")))
+                self.assertEqual(choice.currentData(), "tight")
+                choice.setCurrentIndex(choice.findData("ample"))
                 page.set_source(source)
                 self.assertTrue(page.job.wait(5000))
                 self.app.processEvents()
-                self.assertEqual(manager.load()["meta"]["planning_budgets"], dict(zip(POOLS, (14.4, 2.25))))
+                self.assertEqual(manager.load()["meta"]["planning_budgets"], dict(zip(POOLS, (14.4, 9.))))
                 page.stage.setCurrentIndex(page.stage.findData("endgame_rta"))
                 page.refresh()
                 self.assertTrue(page.job.wait(5000))
                 self.app.processEvents()
                 saved = manager.load()["meta"]
-                self.assertEqual(saved["pool_supply"], supply)
-                self.assertEqual(saved["planning_budgets"], dict(zip(POOLS, (18., 2.7))))
-                self.assertIn("装备石：充裕 · 饰品石：紧缺 · 筛出", page.status.text())
-                self.assertNotIn("净耗", page.lists[0].item(0).text())
-                self.assertIn("不提供强化建议\n已使用转换石", page.lists[2].item(0).text())
+                self.assertEqual(saved["pool_supply"], dict.fromkeys(POOLS, "ample"))
+                self.assertEqual(saved["planning_budgets"], dict(zip(POOLS, (18., 10.8))))
+                self.assertIn("材料宽裕度：充裕 · 推荐", page.status.text())
+                self.assertNotIn("净耗", page.listing.item(0).text())
+                page.open_queue(unfinished=True)
+                self.assertIn("不提供强化建议\n已使用转换石", page.listing.item(0).text())
             finally:
                 page.shutdown()
+
+    def test_queue_slot_filter_and_pending_pick_keep_roi_order(self):
+        profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
+        rows = [queue_row({"id": tag, "gear": slot, "set": "SpeedSet", "level": 85, "enhance": stage}, roi, code=code)
+                for tag, slot, stage, roi, code in (
+                    ("weapon-a", "Weapon", 3, 2, "CONTINUE"),
+                    ("weapon-b", "Weapon", 3, 4, "CONTINUE"),
+                    ("weapon-c", "Weapon", 12, 3, "STOP_SELL"),
+                    ("helmet", "Helmet", 0, 6, "CONTINUE"),
+                    ("ring", "Ring", 6, 5, "CONTINUE"),
+                )]
+        detail = Mock(side_effect=lambda *_: QWidget())
+        page = StrategyPage(Mock(), profile, list, detail, Mock(), Mock(), theme=AdvisorTheme())
+        self.addCleanup(page.deleteLater)
+        page.open_queue(slot="Weapon", item_id="weapon-a")
+        page._set_report(queue_report(profile, rows))
+        self.assertEqual(page.tabs.count(), 2)
+        self.assertEqual(tuple(page.slot_buttons), (None, *SLOTS))
+        self.assertEqual(page.slot_buttons["Weapon"].text(), "武器 2")
+        self.assertEqual([row["queue_id"] for row in page._visible_rows], ["weapon-b", "weapon-a"])
+        self.assertEqual(page.listing.currentRow(), 1)
+        self.assertEqual(detail.call_args.args[2]["queue_id"], "weapon-a")
+        page.tabs.setCurrentIndex(1)
+        self.assertEqual(page.slot_buttons["Weapon"].text(), "武器 3")
+        self.assertEqual([row["queue_id"] for row in page._visible_rows], ["weapon-b", "weapon-c", "weapon-a"])
+        page.slot_buttons["Ring"].click()
+        self.assertEqual([row["queue_id"] for row in page._visible_rows], ["ring"])
+        page.slot_buttons[None].click()
+        self.assertEqual([row["queue_id"] for row in page._visible_rows], ["ring", "weapon-b", "weapon-c", "weapon-a"])
+        page.open_queue()
+        self.assertEqual([row["queue_id"] for row in page._visible_rows], ["helmet", "ring", "weapon-b", "weapon-a"])
+        expected = (
+            {"Weapon": ["weapon-b", "weapon-a"], "Helmet": ["helmet"], "Ring": ["ring"]},
+            {"Weapon": ["weapon-b", "weapon-c", "weapon-a"], "Ring": ["ring"]},
+        )
+        for tab, slots in enumerate(expected):
+            page.tabs.setCurrentIndex(tab)
+            for slot in SLOTS:
+                with self.subTest(tab=tab, slot=slot):
+                    page.slot_buttons[slot].click()
+                    self.assertTrue(page.slot_buttons[slot].isChecked())
+                    self.assertEqual([row["queue_id"] for row in page._visible_rows], slots.get(slot, []))
+        page.open_queue(slot="Weapon", item_id="no-longer-recommended")
+        self.assertEqual(page.listing.currentRow(), -1)
+        self.assertIn("不在本轮清单中", page.detail.widget().layout().itemAt(0).widget().text())
 
     def test_inventory_shows_why_an_item_has_no_enhancement_advice(self):
         factory = Mock(side_effect=lambda *_: QWidget())
@@ -283,10 +359,9 @@ class ClientShellTest(unittest.TestCase):
             profile["meta"].update(source="gear_txt", gear_path=str(source), gear_count=1,
                                    updated_at="2026-12-07T01:00:00+00:00")
             AccountProfileManager(root).save(profile)
-            report = {"meta": profile["meta"], "pools": dict(zip(POOLS, ({"selected": [gear]}, {"selected": []}))),
-                      "unfinished": [], "rows": []}
-            save_queue_summary(root, report)
             cache = root / "data" / "queue_summary.json"
+            cache.write_text(json.dumps({"updated_at": profile["meta"]["updated_at"], "counts": [1, 0, 0]}),
+                             encoding="utf-8")
             previous = cache.read_bytes()
 
             # Pause only the calibration; use the actual startup inventory worker.
@@ -321,7 +396,8 @@ class ClientShellTest(unittest.TestCase):
                     self.assertEqual(panel.inventory_page.table.currentIndex().row(), 0)
                     self.assertIsNone(panel.current_report)
                     self.assertEqual(cache.read_bytes(), previous)
-                    self.assertEqual(overview_data(root, panel.profile, panel.current_report)[-1], [1, 0, 0])
+                    self.assertEqual(overview_data(root, panel.profile, panel.current_report)[-1],
+                                     {"total": 1, "unfinished": 0, "slot_counts": None, "top_picks": []})
                 finally:
                     panel.force_quit()
                     panel.deleteLater()
@@ -333,9 +409,12 @@ class ClientShellTest(unittest.TestCase):
                     self.assertEqual(cache.read_bytes(), previous)
                     updated = {**profile, "meta": {**profile["meta"], "updated_at": "2026-12-08T01:00:00+00:00"}}
                     panel.strategy_page._publish(updated)
-                    panel.strategy_page.reportReady.emit({**report, "meta": updated["meta"], "unfinished": [gear]})
-                    self.assertEqual(json.loads(cache.read_text(encoding="utf-8")),
-                                     {"updated_at": updated["meta"]["updated_at"], "counts": [1, 0, 1]})
+                    panel.strategy_page.reportReady.emit(queue_report(updated, [queue_row({**gear, "enhance": 3}, 2)]))
+                    snapshot = json.loads(cache.read_text(encoding="utf-8"))
+                    self.assertEqual((snapshot["updated_at"], snapshot["total"], snapshot["unfinished"]),
+                                     (updated["meta"]["updated_at"], 1, 1))
+                    self.assertEqual(snapshot["slot_counts"]["Weapon"], 1)
+                    self.assertEqual(snapshot["top_picks"][0]["id"], "one")
                     panel.strategy_page.set_source(source, replaced=True)
                     self.assertIsNone(panel.current_report)
                     self.assertFalse(cache.exists())

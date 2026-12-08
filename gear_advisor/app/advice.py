@@ -3,8 +3,7 @@
 from html import escape
 import re
 
-from src.account_profile import POOLS, pool_supply_settings
-from src.roi_report import POOL_NAMES
+from src.account_profile import global_pool_supply
 from src.stopping_engine import CONTINUE_CODES
 
 
@@ -13,8 +12,7 @@ NO_ENHANCEMENT_ADVICE = "不提供强化建议"
 
 
 def supply_summary(pool_supply):
-    supply = pool_supply_settings(pool_supply)
-    return " · ".join(f"{POOL_NAMES[pool]}：{SUPPLY_LABELS[supply[pool]]}" for pool in POOLS)
+    return f"材料宽裕度：{SUPPLY_LABELS[global_pool_supply(pool_supply)]}"
 
 
 def forecast_captions(gear, forecast_stage):

@@ -16,6 +16,7 @@ from gear_advisor.app.config import AppConfig, display_hotkey
 from gear_advisor.app.home_state import overview_data
 from gear_advisor.app.theme import AdvisorTheme
 from gear_advisor.app.ui_kit import SectionHeader, StatusBadge, SurfaceCard, text_label
+from gear_advisor.src.schema import SLOTS, SLOT_NAMES, VALID_SETS
 
 TASKS = (
     ("FireAdventUpperOneRun", "火降临", "降临", "上级"),
@@ -59,6 +60,44 @@ class TaskTile(QPushButton):
         lay.addWidget(text_label(theme, name, size=16, weight=700, wrap=True))
         self.caption = text_label(theme, tone="text_secondary", size=12)
         lay.addWidget(self.caption)
+
+
+class QueuePick(QPushButton):
+    def __init__(self, theme):
+        super().__init__()
+        self.pick = None
+        self.setObjectName("queuePick")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        theme.style(self, """
+            QPushButton#queuePick { background: %surface_alt%; border: 1px solid %soft_border%; border-radius: 10px; }
+            QPushButton#queuePick:hover, QPushButton#queuePick:focus { border-color: %accent_text%; background: %hero_card%; }
+        """)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 5, 10, 6)
+        content = QWidget(self)
+        content.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        root.addWidget(content)
+        stack = QVBoxLayout(content)
+        stack.setContentsMargins(0, 0, 0, 0)
+        stack.setSpacing(2)
+        line = QHBoxLayout()
+        self.title = text_label(theme, size=14, weight=600)
+        self.badge = StatusBadge(theme)
+        line.addWidget(self.title, 1)
+        line.addWidget(self.badge)
+        stack.addLayout(line)
+        self.reason = text_label(theme, size=12, tone="text_secondary", wrap=True)
+        stack.addWidget(self.reason)
+
+    def set_pick(self, pick):
+        self.pick = pick
+        self.setVisible(pick is not None)
+        if pick is not None:
+            self.title.setText(pick["title"])
+            self.badge.set_badge(pick["action"], pick["tone"])
+            self.reason.setText(pick["reason"])
+            self.setAccessibleName(f"{pick['title']}，{pick['action']}")
 
 
 class OverviewHomeTab(CustomTab):
@@ -124,6 +163,7 @@ class OverviewHomeTab(CustomTab):
         row.addLayout(actions)
         hero.body.addLayout(row)
         self.add_widget(hero)
+        self._build_priority()
 
         overview = self.overview_cards = QWidget()
         overview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -146,23 +186,6 @@ class OverviewHomeTab(CustomTab):
         account.clicked.connect(self._open_account)
         account.body.addWidget(self.account_entry)
         cards.addWidget(account, 1)
-
-        queue = SurfaceCard(t)
-        queue.body.addWidget(SectionHeader(t, "今日待强清单", size=16))
-        self.queue_count = text_label(t, "—", size=24, weight=700)
-        self.queue_note = text_label(t, "生成清单后显示", tone="text_secondary")
-        queue.body.addWidget(self.queue_count)
-        queue.body.addWidget(self.queue_note)
-        queue.body.addSpacing(12)
-        queue.body.addStretch(1)
-        go = QPushButton("查看待强化")
-        go.setFixedHeight(32)
-        t.style(go, SECONDARY)
-        go.clicked.connect(lambda: self._open_advisor(1))
-        queue.open_on_click = True
-        queue.clicked.connect(lambda: self._open_advisor(1))
-        queue.body.addWidget(go)
-        cards.addWidget(queue, 1)
 
         assist = SurfaceCard(t)
         assist.body.addWidget(SectionHeader(t, "游戏内辅助", size=16))
@@ -197,6 +220,57 @@ class OverviewHomeTab(CustomTab):
         self.vBoxLayout.addStretch(1)
         self._layout_tasks()
 
+    def _build_priority(self):
+        t = self.theme
+        queue = SurfaceCard(t)
+        self.queue_total = text_label(t, tone="text_secondary")
+        queue.body.addWidget(SectionHeader(t, "优先强化推荐", action=self.queue_total, size=19))
+        columns = QHBoxLayout()
+        columns.setSpacing(16)
+        picks = QVBoxLayout()
+        picks.setSpacing(5)
+        self.queue_empty = text_label(t, tone="text_secondary", wrap=True)
+        picks.addWidget(self.queue_empty)
+        self.top_picks = [QueuePick(t) for _ in range(3)]
+        for button in self.top_picks:
+            button.hide()
+            button.clicked.connect(lambda _checked, entry=button: self._open_pick(entry.pick))
+            picks.addWidget(button)
+        picks.addStretch(1)
+        columns.addLayout(picks, 3)
+
+        slots = QGridLayout()
+        slots.setSpacing(6)
+        slots.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.queue_slots = {}
+        for index, slot in enumerate(SLOTS):
+            button = QPushButton()
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setMinimumHeight(34)
+            t.style(button, SECONDARY +
+                    ' QPushButton[quiet="true"]:!hover:!focus { color: %text_tertiary%; }')
+            button.clicked.connect(lambda _checked, selected=slot: self._open_queue(slot=selected))
+            self.queue_slots[slot] = button
+            row, col = divmod(index, 3)
+            slots.addWidget(button, row, col)
+            slots.setColumnStretch(col, 1)
+        columns.addLayout(slots, 2)
+        queue.body.addLayout(columns)
+
+        footer = QHBoxLayout()
+        self.unfinished_entry = QPushButton("半成品待核查")
+        self.all_queue_entry = QPushButton("查看全部待强化")
+        for button in (self.unfinished_entry, self.all_queue_entry):
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            t.style(button, SECONDARY)
+        self.unfinished_entry.clicked.connect(lambda: self._open_queue(unfinished=True))
+        self.all_queue_entry.clicked.connect(lambda: self._open_queue())
+        footer.addWidget(self.unfinished_entry)
+        footer.addStretch(1)
+        footer.addWidget(self.all_queue_entry)
+        queue.body.addLayout(footer)
+        self.add_widget(queue)
+
     def _layout_tasks(self):
         columns = 3 if self.viewport().width() >= 790 else 2
         if columns == self._columns:
@@ -222,7 +296,19 @@ class OverviewHomeTab(CustomTab):
             advisor.open_view(page, action)
 
     def _open_account(self):
-        self._open_advisor(1, None if self._imported else "import")
+        if self._imported:
+            self._open_queue()
+        else:
+            self._open_advisor(1, "import")
+
+    def _open_queue(self, *, slot=None, item_id=None, unfinished=False):
+        advisor = self._advisor()
+        if advisor is not None:
+            self.window().switch_to(advisor)
+            advisor.open_queue(slot=slot, item_id=item_id, unfinished=unfinished)
+
+    def _open_pick(self, pick):
+        self._open_queue(slot=pick["slot"], item_id=pick["id"])
 
     def _set_assist(self, key, enabled):
         advisor = self._advisor()
@@ -262,7 +348,7 @@ class OverviewHomeTab(CustomTab):
                 self._cached_overview = overview_data(root)
             self._apply_overview(*self._cached_overview)
 
-    def _apply_overview(self, meta, gaps, counts):
+    def _apply_overview(self, meta, gaps, queue):
         from app.advice import supply_summary
 
         stage = STAGES.get(meta.get("stage_preset", AppConfig().account_stage), "阶段预设")
@@ -271,17 +357,37 @@ class OverviewHomeTab(CustomTab):
         self.account_entry.setText("查看短板" if self._imported else "导入 gear.txt")
         self.material_supply.setText(supply_summary(meta.get("pool_supply")))
         if gaps:
-            from src.account_profile import SLOT_NAMES
-            from src.schema import VALID_SETS
             self.gaps.setText("\n".join(f"{VALID_SETS[g['set']]} · {SLOT_NAMES[g['slot']]}  {g['band']}" for g in gaps[:3]))
         else:
             self.gaps.setText("暂未发现主力套装缺口" if self._imported else "按目标计算账号的实际短板")
-        self.queue_count.setText(f"{counts[0] + counts[1]} 件" if counts else "—")
-        self.queue_note.setText(f"装备石 {counts[0]} · 饰品石 {counts[1]}\n半成品待核查 {counts[2]} 件"
-                                if counts else "打开清单后生成本轮建议")
-        for summary in (self.gaps, self.queue_note):
-            summary.setMinimumHeight(summary.sizeHint().height())
+        self._apply_queue(queue)
+        self.gaps.setMinimumHeight(self.gaps.sizeHint().height())
         self.overview_cards.setMinimumHeight(self.overview_cards.sizeHint().height())
+
+    def _apply_queue(self, queue):
+        picks = queue["top_picks"] if queue else []
+        counts = queue["slot_counts"] if queue else None
+        self.queue_total.setText(f"共 {queue['total']} 件" if queue else "")
+        self.queue_empty.setVisible(not picks)
+        if not picks:
+            if not self._imported:
+                message = "导入装备存档后，查看这轮最值得先强化的装备。"
+            elif counts is None:
+                message = "打开强化清单后生成优先推荐。"
+            else:
+                message = "本轮没有推荐强化的装备。"
+            self.queue_empty.setText(message)
+        for index, button in enumerate(self.top_picks):
+            button.set_pick(picks[index] if index < len(picks) else None)
+        for slot, button in self.queue_slots.items():
+            count = counts[slot] if counts is not None else None
+            number = f"{count} 件" if count is not None else "—"
+            button.setText(f"{SLOT_NAMES[slot]} {number}")
+            button.setProperty("quiet", not count)
+            button.style().unpolish(button)
+            button.style().polish(button)
+        label = f"半成品待核查 {queue['unfinished']} 件" if queue else "半成品待核查"
+        self.unfinished_entry.setText(label)
 
     def _refresh_live(self):
         advisor = self._advisor()

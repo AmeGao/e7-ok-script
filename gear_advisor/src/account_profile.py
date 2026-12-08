@@ -8,10 +8,9 @@ from pathlib import Path
 from statistics import median
 from tempfile import NamedTemporaryFile
 
-from .gs_engine import FLAT_STATS, FRIBBELS_WEIGHTS, MAIN_STATS_BY_SLOT, RIGHT_SLOTS, calc_fribbels_gs
-from .schema import DEFAULT_MODES, PLAY_MODES, SET2_KEYS, SET4_KEYS, VALID_CATEGORIES, VALID_SETS
+from .gs_engine import FLAT_STATS, FRIBBELS_WEIGHTS, RIGHT_SLOTS, calc_fribbels_gs
+from .schema import DEFAULT_MODES, PLAY_MODES, SET2_KEYS, SET4_KEYS, SLOTS, SLOT_NAMES, VALID_CATEGORIES, VALID_SETS
 
-SLOTS = tuple(MAIN_STATS_BY_SLOT)
 PROFILE_VERSION = 4
 STAGES = {
     # finished GS floor, effective GS floor, account scope, equipment/accessory opportunity cost
@@ -28,7 +27,6 @@ TRIAL_BUDGETS = {"starter_pve": (6., 4.), "mid_gvg": (7., 4.5),
                  "late_pvp": (8., 5.), "endgame_rta": (10., 6.)}
 POOL_SUPPLY_MULTIPLIERS = {"tight": .45, "normal": 1., "ample": 1.8}
 PVE_ONLY_SETS = {"RageSet", "UnitySet"}
-SLOT_NAMES = dict(zip(SLOTS, ("武器", "头盔", "铠甲", "项链", "戒指", "鞋子")))
 
 ATK = "AttackPercent"
 HP = "HealthPercent"
@@ -60,12 +58,19 @@ def preferences(stage, modes, goal):
 
 
 def pool_supply_settings(pool_supply=None):
+    if isinstance(pool_supply, str):
+        pool_supply = dict.fromkeys(POOLS, pool_supply)
     if pool_supply is None:
         pool_supply = {}
     if not isinstance(pool_supply, dict) or any(
             not isinstance(value, str) or value not in POOL_SUPPLY_MULTIPLIERS for value in pool_supply.values()):
         raise ValueError("强化材料宽裕度无效")
     return {pool: pool_supply.get(pool, "normal") for pool in POOLS}
+
+
+def global_pool_supply(pool_supply=None):
+    # If legacy per-pool settings differ, start with the tighter one.
+    return min(pool_supply_settings(pool_supply).values(), key=POOL_SUPPLY_MULTIPLIERS.__getitem__)
 
 
 def budgets_for_supply(stage, pool_supply=None):

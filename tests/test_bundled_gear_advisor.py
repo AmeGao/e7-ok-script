@@ -63,8 +63,7 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 tab.panel.pages.setCurrentIndex(2)
                 self.assertEqual(tab.panel.pages.currentIndex(), 2)
                 self.assertIs(tab.panel.pages.currentWidget(), tab.panel.inventory_page)
-                self.assertEqual([tab.panel.strategy_page.pool_supply[pool].currentData() for pool in POOLS],
-                                 ["normal", "normal"])
+                self.assertEqual(tab.panel.strategy_page.pool_supply.currentData(), "normal")
                 for page, index in zip(tab.panel.nav_buttons, (0, 1, 2)):
                     page.click()
                     self.assertEqual(tab.panel.pages.currentIndex(), index)
@@ -116,14 +115,16 @@ class BundledGearAdvisorTest(unittest.TestCase):
                     time.sleep(.02)
                 self.assertIsNotNone(strategy.report, strategy.status.text())
                 self.assertEqual(strategy.report["rows"][0]["id"], "weapon")
-                strategy.tabs.setCurrentIndex(2)
-                self.assertEqual(strategy.lists[2].currentRow(), 0)
+                tab.open_queue(slot="Weapon", item_id="weapon", unfinished=True)
+                self.assertEqual(strategy.tabs.currentIndex(), 1)
+                self.assertEqual(strategy.listing.currentRow(), 0)
+                self.assertTrue(strategy.slot_buttons["Weapon"].isChecked())
                 self.assertIn("副属性", strategy.detail.widget().layout().itemAt(0).widget().lbl_stats.text())
                 strategy.html_button.click()
                 self.assertEqual(len(list((isolated_root / "data/reports").glob("*/强化清单.html"))), 1)
 
                 previous = strategy.report
-                supply = strategy.pool_supply[POOLS[0]]
+                supply = strategy.pool_supply
                 supply.setCurrentIndex(supply.findData("tight"))
                 until = time.monotonic() + 10
                 while strategy.report is previous and time.monotonic() < until:
@@ -131,7 +132,8 @@ class BundledGearAdvisorTest(unittest.TestCase):
                     time.sleep(.02)
                 self.assertIsNot(strategy.report, previous, strategy.status.text())
                 self.assertEqual(strategy.report["pools"][POOLS[0]]["budget"], 3.6)
-                self.assertEqual(strategy.report["meta"]["pool_supply"][POOLS[0]], "tight")
+                self.assertEqual(strategy.report["pools"][POOLS[1]]["budget"], 2.25)
+                self.assertEqual(strategy.report["meta"]["pool_supply"], dict.fromkeys(POOLS, "tight"))
                 tab.panel.btn_inventory.click()
                 inventory_page = tab.panel.inventory_page
                 self.assertEqual(inventory_page.model.rowCount(), 1)

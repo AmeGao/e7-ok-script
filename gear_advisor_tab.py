@@ -272,6 +272,11 @@ class GearAdvisorTab(CustomTab):
         elif action == "import":
             self.panel.import_gear()
 
+    def open_queue(self, *, slot=None, item_id=None, unfinished=False):
+        self._build_page()
+        if self.panel is not None:
+            self.panel.open_queue(slot=slot, item_id=item_id, unfinished=unfinished)
+
     def _show_in_host(self):
         self._host.switch_to(self)
         self._host.showNormal()

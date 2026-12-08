@@ -1119,9 +1119,13 @@ class MainOverlayWindow(QMainWindow):
         self.current_report = report
         save_queue_summary(self.root, report)
         self.inventory_page.set_report(report)
-        count = sum(len(pool["selected"]) for pool in report["pools"].values()) if report else 0
+        count = len(report["recommended"]) if report else 0
         self.btn_strategy.setText(f"强化清单  {count}")
         self.overviewChanged.emit()
+
+    def open_queue(self, *, slot=None, item_id=None, unfinished=False):
+        self.pages.setCurrentIndex(1)
+        self.strategy_page.open_queue(slot=slot, item_id=item_id, unfinished=unfinished)
 
     def _visible_frame_geometry(self):
         window = self.window()

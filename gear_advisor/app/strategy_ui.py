@@ -1,27 +1,25 @@
 """In-app enhancement queue for the account's next material budget."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QRect, QSignalBlocker, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFormLayout, QHBoxLayout,
+    QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QFormLayout, QGridLayout, QHBoxLayout,
     QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStyle, QStyledItemDelegate, QTabWidget, QVBoxLayout, QWidget,
+    QStyle, QStyledItemDelegate, QTabBar, QVBoxLayout, QWidget,
 )
 
 from src.account_profile import (
-    POOLS, SLOT_NAMES, budgets_for_supply, build_profile_from_gear_txt, build_preset_profile,
-    pool_supply_settings, shortage_summary,
+    budgets_for_supply, build_profile_from_gear_txt, build_preset_profile, global_pool_supply, shortage_summary,
 )
-from src.roi_report import POOL_NAMES, export_report, gear_label
-from src.schema import PLAY_MODES, VALID_SETS
+from src.roi_report import export_report, gear_label, priority_key
+from src.schema import PLAY_MODES, SLOTS, SLOT_NAMES, VALID_SETS
 from src.stopping_engine import CONTINUE_CODES, roi_unavailable_reason
 
 from .advice import NO_ENHANCEMENT_ADVICE, SUPPLY_LABELS, decision_badge, supply_summary
-from .home_state import report_counts
 from .ui_kit import SectionHeader, SurfaceCard, text_label
 
 STAGE_LABELS = {
@@ -31,6 +29,7 @@ STAGE_LABELS = {
 GOAL_LABELS = {"balanced": "均衡", "breadth": "全员配齐", "ceiling": "主力拔尖"}
 SUPPLY_OPTIONS = {"tight": f"{SUPPLY_LABELS['tight']}（只点极品）",
                   "normal": SUPPLY_LABELS["normal"], "ample": f"{SUPPLY_LABELS['ample']}（多试胚子）"}
+QUEUE_TABS = ("推荐强化", "半成品止损")
 
 
 class StrategyWorker(QThread):
@@ -154,7 +153,10 @@ class StrategyPage(QWidget):
         self._pending = False
         self._closing = False
         self._archive = None
-        self._rows = []
+        self._rows = ([], [])
+        self._visible_rows = []
+        self._slot = None
+        self._pending_item_id = None
         self._debounce = QTimer(self, singleShot=True, interval=300)
         self._debounce.timeout.connect(self.refresh)
         root = QVBoxLayout(self)
@@ -228,23 +230,15 @@ class StrategyPage(QWidget):
             check.toggled.connect(self._target_changed)
         form.addRow("强化偏好", self.goal)
         form.addRow("阶段预设", self.stage)
+        self.pool_supply = QComboBox()
+        self.pool_supply.setAccessibleName("材料宽裕度")
+        for key, title in SUPPLY_OPTIONS.items():
+            self.pool_supply.addItem(title, key)
+        supply = global_pool_supply(meta.get("pool_supply"))
+        self.pool_supply.setCurrentIndex(self.pool_supply.findData(supply))
+        self.pool_supply.currentIndexChanged.connect(self._target_changed)
+        form.addRow("材料宽裕度", self.pool_supply)
         flow.addWidget(target, 1)
-
-        materials = SurfaceCard(theme, margins=12)
-        materials.body.addWidget(SectionHeader(theme, "材料宽裕度", size=16))
-        form = QFormLayout()
-        materials.body.addLayout(form)
-        supply = pool_supply_settings(meta.get("pool_supply"))
-        self.pool_supply = {pool: QComboBox() for pool in POOLS}
-        for pool, choice in self.pool_supply.items():
-            choice.setAccessibleName(f"{POOL_NAMES[pool]}宽裕度")
-            for key, title in SUPPLY_OPTIONS.items():
-                choice.addItem(title, key)
-            choice.setCurrentIndex(choice.findData(supply[pool]))
-            choice.currentIndexChanged.connect(self._target_changed)
-            form.addRow(POOL_NAMES[pool], choice)
-        materials.body.addStretch()
-        flow.addWidget(materials, 1)
         self.goal.currentIndexChanged.connect(self._target_changed)
         self.stage.currentIndexChanged.connect(self._target_changed)
 
@@ -277,32 +271,63 @@ class StrategyPage(QWidget):
         results = QSplitter(Qt.Orientation.Horizontal)
         results.setHandleWidth(10)
         results.setChildrenCollapsible(False)
-        self.tabs = QTabWidget()
+        queue = QWidget()
+        queue.setMinimumWidth(300)
+        left = QVBoxLayout(queue)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(7)
+        self.tabs = QTabBar()
         self.tabs.setObjectName("queueTabs")
         theme.style(self.tabs, """
-            QTabWidget#queueTabs::pane { border: none; top: 3px; }
-            QTabWidget#queueTabs QTabBar::tab {
+            QTabBar#queueTabs::tab {
                 margin: 1px 2px 4px; padding: 6px 7px; border: 1px solid transparent;
                 border-radius: 12px; background: %surface_alt%; color: %text_secondary%;
             }
-            QTabWidget#queueTabs QTabBar::tab:selected {
+            QTabBar#queueTabs::tab:selected {
                 background: %accent_soft%; color: %accent_text%; border-color: %soft_border%; font-weight: 700;
             }
-            QTabWidget#queueTabs QTabBar::tab:hover:!selected { color: %text%; background: %control_hover%; }
+            QTabBar#queueTabs::tab:hover:!selected { color: %text%; background: %control_hover%; }
         """)
-        self.tabs.tabBar().setUsesScrollButtons(False)
-        self.tabs.tabBar().setExpanding(True)
-        self.lists = []
-        for title in ("装备石必点", "饰品石必点", "半成品止损"):
-            listing = QListWidget()
-            listing.setMouseTracking(True)
-            listing.setMinimumWidth(290)
-            listing.setItemDelegate(QueueCardDelegate(theme, listing))
-            listing.currentRowChanged.connect(self._show_selected)
-            self.lists.append(listing)
-            self.tabs.addTab(listing, title)
-        self.tabs.currentChanged.connect(self._select_first)
-        results.addWidget(self.tabs)
+        self.tabs.setUsesScrollButtons(False)
+        self.tabs.setExpanding(True)
+        for title in QUEUE_TABS:
+            self.tabs.addTab(title)
+        self.tabs.currentChanged.connect(self._switch_queue)
+        left.addWidget(self.tabs)
+
+        filters = QGridLayout()
+        filters.setSpacing(4)
+        self.slot_buttons = {}
+        slots = QButtonGroup(self)
+        for index, slot in enumerate((None, *SLOTS)):
+            button = QPushButton("全部" if slot is None else SLOT_NAMES[slot])
+            button.setObjectName("queueSlot")
+            button.setCheckable(True)
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            theme.style(button, """
+                QPushButton#queueSlot {
+                    border: 1px solid %soft_border%; border-radius: 12px; padding: 4px;
+                    background: %surface_alt%; color: %text_secondary%; font-size: 13px;
+                }
+                QPushButton#queueSlot:hover { background: %control_hover%; color: %text%; }
+                QPushButton#queueSlot:checked { background: %accent_soft%; color: %accent_text%; font-weight: 700; }
+            """)
+            slots.addButton(button)
+            button.clicked.connect(lambda _checked, selected=slot: self._filter_slot(selected))
+            self.slot_buttons[slot] = button
+            row, col = (0, index) if index < 4 else (1, index - 3)
+            filters.addWidget(button, row, col)
+            filters.setColumnStretch(col, 1)
+        self.slot_buttons[None].setChecked(True)
+        left.addLayout(filters)
+
+        self.listing = QListWidget()
+        self.listing.setMouseTracking(True)
+        self.listing.setItemDelegate(QueueCardDelegate(theme, self.listing))
+        self.listing.currentRowChanged.connect(self._show_selected)
+        left.addWidget(self.listing, 1)
+        results.addWidget(queue)
         self.detail = GearDetailPane(detail_factory, theme, left_margin=12)
         self.detail.show_gear(empty="导入存档后，这里显示强化建议和英雄推荐")
         results.addWidget(self.detail)
@@ -310,6 +335,7 @@ class StrategyPage(QWidget):
         results.setSizes([335, 515])
         root.addWidget(results, 1)
         self.set_archive(None)
+        self._render_queue()
 
     def set_archive(self, inventory):
         previously_imported = self._archive is not None
@@ -355,7 +381,7 @@ class StrategyPage(QWidget):
         self.status.setVisible(bool(message))
 
     def _selected_supply(self):
-        return {pool: choice.currentData() for pool, choice in self.pool_supply.items()}
+        return self.pool_supply.currentData()
 
     def _target_changed(self):
         self._update_summary()
@@ -455,8 +481,7 @@ class StrategyPage(QWidget):
             self.reportReady.emit(report)
             self._update_summary()
             self._updated_notice("已更新清单")
-            equipment, accessories, _ = report_counts(report)
-            self.show_status(f"{supply_summary(profile['meta']['pool_supply'])} · 筛出 {equipment + accessories} 件")
+            self.show_status(f"{supply_summary(profile['meta']['pool_supply'])} · 推荐 {len(report['recommended'])} 件")
 
     def _updated_notice(self, message):
         self.update_notice.setText(message)
@@ -468,10 +493,13 @@ class StrategyPage(QWidget):
         self.profileUpdated.emit(self.profile)
 
     def _set_report(self, report):
+        current = self.listing.currentRow()
+        item_id = self._pending_item_id
+        if item_id is None and current >= 0:
+            item_id = self._visible_rows[current]["queue_id"]
         self.report = report
         self.html_button.setEnabled(bool(report))
-        self._rows = ([report["pools"][pool]["selected"] for pool in POOLS] +
-                      [report["unfinished"]]) if report else [[], [], []]
+        self._rows = (report["recommended"], sorted(report["unfinished"], key=priority_key)) if report else ([], [])
         gaps = []
         by_set = defaultdict(list)
         if report:
@@ -489,11 +517,40 @@ class StrategyPage(QWidget):
             "达标件数 / 目标件数<br>" +
             "<br>".join(f"<b>{name}</b>　{' · '.join(parts)}" for name, parts in by_set.items())
             if by_set else "")
-        for tab, (listing, rows, title) in enumerate(zip(self.lists, self._rows,
-                                      ("装备石必点", "饰品石必点", "半成品止损"))):
-            listing.blockSignals(True)
-            listing.clear()
-            for row in rows:
+        for tab, (rows, title) in enumerate(zip(self._rows, QUEUE_TABS)):
+            self.tabs.setTabText(tab, f"{title} {len(rows)}")
+        self._render_queue(item_id, requested=self._pending_item_id is not None)
+        if report:
+            self._pending_item_id = None
+
+    def open_queue(self, slot=None, item_id=None, unfinished=False):
+        self._slot = slot
+        self._pending_item_id = item_id if self.report is None else None
+        with QSignalBlocker(self.tabs):
+            self.tabs.setCurrentIndex(int(unfinished))
+        self._render_queue(item_id, requested=item_id is not None)
+
+    def _filter_slot(self, slot):
+        self._slot = slot
+        self._switch_queue()
+
+    def _switch_queue(self):
+        self._pending_item_id = None
+        self._render_queue()
+
+    def _render_queue(self, item_id=None, *, requested=False):
+        rows = self._rows[self.tabs.currentIndex()]
+        counts = Counter(row["slot"] for row in rows)
+        for slot, button in self.slot_buttons.items():
+            name = "全部" if slot is None else SLOT_NAMES[slot]
+            count = len(rows) if slot is None else counts[slot]
+            button.setText(f"{name} {count}")
+        self.slot_buttons[self._slot].setChecked(True)
+        self._visible_rows = [row for row in rows if self._slot is None or row["slot"] == self._slot]
+        match = None
+        with QSignalBlocker(self.listing):
+            self.listing.clear()
+            for index, row in enumerate(self._visible_rows):
                 decision = row["decision"]
                 gear_title = gear_label(row)
                 if not decision:
@@ -513,23 +570,33 @@ class StrategyPage(QWidget):
                 item = QListWidgetItem(f"{gear_title} · {action}\n{metric}")
                 item.setData(Qt.ItemDataRole.UserRole, (gear_title, action, tone, metric))
                 item.setToolTip(item.text())
-                listing.addItem(item)
-            listing.blockSignals(False)
-            self.tabs.setTabText(tab, f"{title} {len(rows)}" if report else title)
-        self._select_first(self.tabs.currentIndex())
-
-    def _select_first(self, tab):
-        listing = self.lists[tab]
-        if listing.count() and listing.currentRow() < 0:
-            listing.setCurrentRow(0)
-        else:
-            self._show_selected(listing.currentRow())
+                self.listing.addItem(item)
+                if item_id is not None and row["queue_id"] == item_id:
+                    match = index
+            missing_pick = requested and self.report is not None and match is None
+            if match is not None:
+                index = match
+            else:
+                index = 0 if self._visible_rows and not missing_pick else -1
+            self.listing.setCurrentRow(index)
+        if missing_pick:
+            self.detail.show_gear(empty="这件装备不在本轮清单中，可选择同部位的其他装备。")
+            return
+        if match is not None:
+            self.listing.scrollToItem(self.listing.item(match), QAbstractItemView.ScrollHint.PositionAtCenter)
+        self._show_selected(index)
 
     def _show_selected(self, index):
-        if not self._rows or index < 0:
-            self.detail.show_gear(empty="本组没有候选" if self.report else "导入存档后，这里显示装备详情")
+        if index < 0:
+            if self.report:
+                empty = "当前部位没有候选" if self._slot else "本组没有候选"
+            elif self.source is not None or self._archive is not None:
+                empty = "清单生成后，这里显示装备详情"
+            else:
+                empty = "导入存档后，这里显示装备详情"
+            self.detail.show_gear(empty=empty)
             return
-        row = self._rows[self.tabs.currentIndex()][index]
+        row = self._visible_rows[index]
         if row["decision"] is None:
             row = {**row, "roi_unavailable": roi_unavailable_reason(row["gear"])}
         self.detail.show_gear(row["gear"], row["decision"], row)

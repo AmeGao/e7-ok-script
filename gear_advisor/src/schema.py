@@ -3,6 +3,12 @@
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
+SLOT_NAMES = {
+    "Weapon": "武器", "Helmet": "头盔", "Armor": "铠甲",
+    "Necklace": "项链", "Ring": "戒指", "Boots": "鞋子",
+}
+SLOTS = tuple(SLOT_NAMES)
+
 VALID_SETS = {
     "SpeedSet": "速度套",
     "CriticalSet": "暴击套",

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .account_profile import POOLS, SLOT_NAMES, TRIAL_BUDGETS, shortage_summary
 from .gs_engine import _validate_with_roll_level
-from .schema import VALID_SETS
+from .schema import SLOTS, VALID_SETS
 from .stopping_engine import CONTINUE_CODES, evaluate_roi_decision, keep_equipped, roi_scope_issue
 
 POOL_NAMES = dict(zip(POOLS, ("装备石", "饰品石")))
@@ -30,7 +30,9 @@ def _decisions(rows, profile, progress, start=0, total=None):
         gear = item["gear"]
         decision = evaluate_roi_decision(gear, profile, validated=valid) if valid is not None else None
         decision = keep_equipped(decision, item.get("equipped"))
-        yield {"id": item.get("id"), "owner": item.get("owner", ""), "set": gear["set"], "slot": gear["gear"],
+        item_id = item.get("id")
+        yield {"id": item_id, "queue_id": item_id if item_id is not None else f"file:{i}",
+               "owner": item.get("owner", ""), "set": gear["set"], "slot": gear["gear"],
                "main": gear["main"]["type"], "level": gear["level"], "rank": gear["rank"],
                "enhance": gear["enhance"], "gear": gear, "decision": decision}
 
@@ -44,8 +46,10 @@ def _check_budgets(budgets):
         raise ValueError("两个强化石池的预算必须是非负数（+0→+15 等价份）")
 
 
-def _rank(row):
+def priority_key(row):
     d = row["decision"]
+    if d is None:
+        return (float("inf"), 0, -row["enhance"], str(row["queue_id"]))
     return (-d["roi"], -d["surplus"], -row["enhance"], str(row["id"] or ""))
 
 
@@ -53,7 +57,7 @@ def _report(snapshot, profile, rows, budgets, budget_label):
     pools = {}
     for pool in POOLS:
         candidates = sorted((row for row in rows if row["decision"] and row["decision"]["pool"] == pool and
-                             row["decision"]["code"] in CONTINUE_CODES), key=_rank)
+                             row["decision"]["code"] in CONTINUE_CODES), key=priority_key)
         chosen, waiting = [], []
         actual = 0.
         expected = 0.
@@ -75,7 +79,10 @@ def _report(snapshot, profile, rows, budgets, budget_label):
         pools[pool] = {"name": POOL_NAMES[pool], "budget": budgets[pool], "pool_line": profile["pool_lambda"][pool],
                        "next_spend": round(actual, 5), "future_expected_gross": round(expected, 5),
                        "selected": chosen, "waiting": waiting}
+    recommended = sorted((row for pool in pools.values() for row in pool["selected"]), key=priority_key)
+    counts = Counter(row["slot"] for row in recommended)
     return {"source": snapshot["source"], "meta": profile["meta"], "pools": pools, "budget_label": budget_label,
+            "recommended": recommended, "slot_counts": {slot: counts[slot] for slot in SLOTS},
             "shortages": shortage_summary(profile, 10), "unsupported": sum(row["decision"] is None for row in rows),
             "rows": rows,
             "unfinished": sorted((row for row in rows if row["enhance"] > 0),
