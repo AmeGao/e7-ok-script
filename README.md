@@ -1,16 +1,17 @@
 # 第七史诗 · ok-script
 
-这是《第七史诗》Windows 客户端的 ok-script 项目，包含降临、远征和星座考验脚本。先从 STOVE 正常打开游戏，并保持窗口未最小化。
+同一个 ok-script 客户端包含《第七史诗》的降临、远征、星座考验和装备评估。先从 STOVE 正常打开游戏，并保持窗口未最小化。
 
 ## 安装与启动
 
-在仓库根目录使用 Windows Python 3.12：
+安装 Windows Python 3.12。解压或克隆仓库后，在根目录运行：
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\setup.bat
 .\.venv\Scripts\python.exe .\start_gui.py
 ```
+
+安装脚本在同一个虚拟环境准备自动化、截图和装备识别依赖。
 
 默认按玩家手动准备的关卡和编队运行；入场前请核对难度、阵容和消耗。需要开发截图时，退出 GUI，在项目目录执行 `.\.venv\Scripts\python.exe .\start_mcp.py`。不要同时运行两个入口。
 
@@ -35,14 +36,23 @@ enabled_tools = ["list_skills", "get_skill", "screenshot"]
 
 ## 装备评估
 
-装备评估是可选联动。将另一个项目 `e7-gear-advisor` 放在同级目录（或修改 `config.py` 的 `gear_advisor_root`），在本项目的虚拟环境安装识图依赖：
+从左侧打开「装备评估」。在单件详情或强化页按 **F8**，或点击「识别单件」；整屏装备请点「扫装备列表」。HUD 默认关闭，按 **F7** 切换。截图来自 ok-script 连接的游戏窗口，识图和评分只在本机进行。
+
+可在「导入装备」选择自己的 Fribbels 存档，再用「强化清单」安排预算。装备库、账号画像、截图和自定义流派都保存在本机的 `gear_advisor/data/`，不会随 Git 提交。首次打开时会从内置英雄流派库生成评分数据。
+
+如果已使用旧版独立装备工具，可先关闭客户端，再将旧目录中的 `data/account_profile.json`、`data/inventory_scores.json` 和相应的 Fribbels 存档复制到新目录的 `gear_advisor/data/`。如果账号画像记录的原存档路径在新电脑上不可用，在「强化清单」里重新导入即可。
+
+### 可选：从电脑端 UU 导出存档
+
+直接导入 Fribbels 存档不需要 UU。要用「导出装备」，还需要 Windows 原生客户端、电脑端 UU、Npcap 回环采集、PowerShell 7.4+，以及 Fribbels 自带的 Scapy。启动客户端前在同一个 PowerShell 窗口指定本机路径：
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements-gear.txt
-.\.venv\Scripts\python.exe -m pip install --no-deps rapidocr-onnxruntime==1.4.4
+$env:E7_GAME_EXE = 'C:/path/to/EpicSeven.exe'
+$env:E7_SCAPY_ROOT = 'C:/path/to/FribbelsE7Optimizer/data/py'
+.\.venv\Scripts\python.exe .\start_gui.py
 ```
 
-从左侧打开「装备评估」。在单件详情或强化页按 **F8**，或点击「识别单件」；整屏装备请点「扫装备列表」。HUD 默认关闭，按 **F7** 切换。截图使用 ok-script 连接的游戏窗口；识图和评分在本机完成。
+导出时按窗口说明先退出游戏，保持 UU 加速；扫描就绪后再进入大厅。离线解析器来源及许可证见 `gear_advisor/scripts/uu_gear_export/vendor/LICENSE`。
 
 ## 火降临
 

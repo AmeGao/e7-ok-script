@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>E7 Gear Advisor · 本地数据底座与评估台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #0f1117; color: #e6edf3; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; font-size: 13px; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+    .bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid #262c36; }
+    .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 16px; }
+    .grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 16px; align-items: start; }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .btn { padding: 6px 12px; border-radius: 8px; border: 1px solid #30363d; background: #21262d; color: #e6edf3; cursor: pointer; font-size: 12px; }
+    .btn:hover { border-color: #58a6ff; }
+    .btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; }
+    .btn.active { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; }
+    select, input[type="number"], input[type="text"] { height: 32px; padding: 0 10px; border-radius: 8px; background: #0d1117; border: 1px solid #30363d; color: #e6edf3; font-size: 12px; }
+    .sub-grid { display: grid; grid-template-columns: 1.5fr 1fr; gap: 8px; margin-top: 8px; }
+    .hero-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; border-radius: 8px; border: 1px solid #30363d; background: #0d1117; margin-top: 8px; }
+    .hero-row:hover { border-color: #58a6ff; background: #131c2b; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .muted { color: #8b949e; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #21262d; border: 1px solid #30363d; }
+    #tooltip { position: fixed; z-index: 99; width: 344px; pointer-events: none; opacity: 0; transition: opacity 0.12s; background: #161b22; border: 1.5px solid #58a6ff; border-radius: 12px; padding: 14px; box-shadow: 0 14px 36px rgba(0,0,0,0.6); font-size: 12px; }
+    #tooltip.show { opacity: 1; }
+    .med-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 6px; font-size: 11px; }
+    .med-cell { background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: 3px 6px; }
+    .log-box { background: #0d1117; border: 1px solid #30363d; border-radius: 8px; padding: 10px; font-size: 11px; white-space: pre-wrap; max-height: 120px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="bar">
+      <div>
+        <div style="font-size:16px;font-weight:700;">E7 Gear Advisor · 本地数据底座与评估台</div>
+        <div id="healthLine" class="muted" style="font-size:12px;margin-top:3px;">正在连接本地服务...</div>
+      </div>
+      <div class="row">
+        <button class="btn" id="btnRebuild">重新编译库</button>
+        <button class="btn" id="btnSyncBase">同步官方白值</button>
+        <button class="btn" id="btnRollback">回滚上一版本</button>
+      </div>
+    </div>
+
+    <div class="grid">
+      <!-- Left: Gear Input -->
+      <div class="card" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="font-weight:600;">1. 装备状态输入（调用 /api/evaluate）</div>
+        <div class="row">
+          <select id="rank"><option value="Epic">红装（传说）</option><option value="Heroic">紫装（英雄）</option></select>
+          <select id="set"></select>
+          <select id="slot">
+            <option value="Weapon">武器</option><option value="Helmet">头盔</option><option value="Armor">铠甲</option>
+            <option value="Necklace" selected>项链</option><option value="Ring">戒指</option><option value="Boots">鞋子</option>
+          </select>
+          <select id="main"></select>
+          <select id="enhance">
+            <option value="0">+0</option><option value="3">+3</option><option value="6">+6</option>
+            <option value="9">+9</option><option value="12">+12</option><option value="15">+15 (85级)</option><option value="90">90级</option>
+          </select>
+          <select id="tier">
+            <option value="relaxed">过渡期</option><option value="standard" selected>GVG/RTA</option><option value="strict">顶级卷王</option>
+          </select>
+        </div>
+        <div id="subsWrap"></div>
+        <div class="row" style="justify-content:space-between;">
+          <label style="font-size:12px;"><input type="checkbox" id="modified" /> 已打属性转换石</label>
+          <button class="btn primary" id="btnEval">立即评估</button>
+        </div>
+
+        <div style="border-top:1px solid #262c36;padding-top:12px;display:flex;flex-direction:column;gap:8px;">
+          <div style="font-weight:600;">2. 在线更新指定英雄（Fribbels Hero Library）</div>
+          <div class="row">
+            <input id="syncHeroesInput" type="text" placeholder="输入英文英雄名，逗号分隔，如 Ran, Peira, Karina" style="flex:1;" />
+            <button class="btn primary" id="btnSyncHL">增量拉取并合并</button>
+          </div>
+          <div id="updateLog" class="log-box mono muted">等待更新指令...</div>
+        </div>
+      </div>
+
+      <!-- Right: Verdict + Heroes -->
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div id="verdictCard" class="card" style="display:flex;flex-direction:column;gap:8px;">
+          <div class="row" style="justify-content:space-between;">
+            <div class="row">
+              <span id="vCat" class="pill">定位：--</span>
+              <span id="vGrade" class="pill mono">-- 级</span>
+            </div>
+            <div id="vGs" class="mono" style="font-size:18px;font-weight:700;">-- GS</div>
+          </div>
+          <div id="vAction" style="font-size:16px;font-weight:700;">点击左侧「立即评估」</div>
+          <div id="vMc" class="muted mono" style="font-size:12px;"></div>
+        </div>
+
+        <div class="card">
+          <div style="font-weight:600;">推荐适用英雄（Top 5 · 鼠标悬停看依据）</div>
+          <div id="heroList" style="margin-top:8px;"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="tooltip"></div>
+
+  <script>
+    const SETS = [['SpeedSet','速度套'],['CounterSet','反击套'],['LifestealSet','吸血套'],['DestructionSet','破灭套'],['ProtectionSet','守护套'],['WeakeningSet','弱化套'],['RiposteSet','回击套'],['ReversalSet','逆袭套'],['PursuitSet','追击套'],['WarfareSet','开战套'],['InjurySet','伤口套'],['ImmunitySet','免疫套'],['PenetrationSet','穿透套'],['TorrentSet','激流套'],['FervorSet','全力套'],['ResistSet','抗性套'],['HitSet','命中套'],['CriticalSet','暴击套'],['HealthSet','生命套'],['DefenseSet','防御套'],['AttackSet','攻击套']];
+    const SUBS = [['','未选'],['Speed','速度'],['CriticalHitChancePercent','暴击%'],['CriticalHitDamagePercent','暴伤%'],['AttackPercent','攻%'],['HealthPercent','生%'],['DefensePercent','防%'],['EffectivenessPercent','命中%'],['EffectResistancePercent','抗性%'],['Attack','固攻'],['Health','固生'],['Defense','固防']];
+    const MAINS = {
+      Weapon:[['Attack','固攻']], Helmet:[['Health','固生']], Armor:[['Defense','固防']],
+      Necklace:[['CriticalHitDamagePercent','暴伤%'],['CriticalHitChancePercent','暴击%'],['HealthPercent','生%'],['DefensePercent','防%'],['AttackPercent','攻%'],['flat','固定值']],
+      Ring:[['AttackPercent','攻%'],['HealthPercent','生%'],['DefensePercent','防%'],['EffectivenessPercent','命中%'],['EffectResistancePercent','抗性%'],['flat','固定值']],
+      Boots:[['Speed','速度'],['AttackPercent','攻%'],['HealthPercent','生%'],['DefensePercent','防%'],['flat','固定值']]
+    };
+
+    const setEl = document.getElementById('set');
+    SETS.forEach(([k,n]) => { const o = document.createElement('option'); o.value=k; o.textContent=n; if(k==='LifestealSet') o.selected=true; setEl.appendChild(o); });
+
+    const slotEl = document.getElementById('slot');
+    const mainEl = document.getElementById('main');
+    function refreshMains() {
+      mainEl.innerHTML = '';
+      (MAINS[slotEl.value]||[]).forEach(([k,n]) => { const o = document.createElement('option'); o.value=k; o.textContent=n; mainEl.appendChild(o); });
+    }
+    slotEl.addEventListener('change', refreshMains);
+    refreshMains();
+
+    const defaultSubs = [['EffectResistancePercent',7],['AttackPercent',8],['HealthPercent',7],['DefensePercent',6]];
+    const subsWrap = document.getElementById('subsWrap');
+    for (let i=0;i<4;i++) {
+      const row = document.createElement('div'); row.className='sub-grid';
+      const s = document.createElement('select'); s.id=`st_${i}`;
+      SUBS.forEach(([k,n]) => { const o=document.createElement('option'); o.value=k; o.textContent=n; if(defaultSubs[i][0]===k) o.selected=true; s.appendChild(o); });
+      const inp = document.createElement('input'); inp.id=`sv_${i}`; inp.type='number'; inp.value=defaultSubs[i][1];
+      row.appendChild(s); row.appendChild(inp); subsWrap.appendChild(row);
+    }
+
+    async function loadHealth() {
+      const r = await fetch('/api/health').then(x => x.json());
+      document.getElementById('healthLine').textContent = `版本 ${r.version} · 已收录 ${r.hero_count} 英雄 / ${r.build_count} 流派 · 更新于 ${r.updated_at}`;
+    }
+
+    const tip = document.getElementById('tooltip');
+    function buildLabels(m) {
+      if (m.data_source === 'fribbels_live') {
+        const date = /^\d{4}-\d{2}-\d{2}/.exec(m.synced_at || '')?.[0] || '同步日期未记录';
+        const size = Number(m.sample_size).toLocaleString('en-US');
+        return [`Fribbels 实采 (N=${size} · ${date})`, '参考中位面板', `实采使用率 ${m.usage_pct}%`];
+      }
+      if (m.data_source === 'custom') {
+        return ['自定义流派', '自定义目标面板', ''];
+      }
+      return ['初始预设（未同步实采）', '预设参考面板', `预设权重 ${m.usage_pct}%`];
+    }
+    function showTip(e, m) {
+      const subsHtml = m.substat_breakdown.map(s => {
+        const col = s.tier==='core'?'#4ade80':(s.tier==='ok'?'#facc15':'#f87171');
+        const txt = s.tier==='core'?'核心刚需':(s.tier==='ok'?'可用加分':'无用');
+        return `<div style="display:flex;justify-content:space-between;padding:2px 0;"><span><span style="color:${col};">●</span> ${s.label} ${s.value}</span><span class="muted">${txt}</span></div>`;
+      }).join('');
+      const md = m.median_stats;
+      const [source, panel, usage] = buildLabels(m);
+      tip.innerHTML = `
+        <div style="padding-bottom:8px;border-bottom:1px solid #262c36;">
+          <strong>${m.hero_name} · ${m.display_build}</strong>
+          <div class="muted">${source}${usage ? ' · ' + usage : ''}</div>
+        </div>
+        <div class="muted" style="margin-top:8px;line-height:1.6;">
+          <div>${m.in_set?'✅':'⚠️'} ${m.set_note}</div>
+          <div style="font-size:11px;">常用配置：${m.recommended_sets}</div>
+          <div>✅ ${m.main_note}（按整套面板推断）</div>
+          <div>📊 专属有效率 <strong style="color:#e6edf3;">${m.eff_ratio_pct}%</strong>（有效 GS ${m.eff_gs}）</div>
+        </div>
+        <div style="margin-top:8px;padding-top:8px;border-top:1px solid #262c36;">${subsHtml}</div>
+        ${m.mod_tip ? `<div style="margin-top:8px;padding:6px 8px;border-radius:8px;background:#0d1117;border:1px solid #30363d;font-size:11px;">💡 ${m.mod_tip}</div>` : ''}
+        <div style="margin-top:8px;padding-top:8px;border-top:1px solid #262c36;">
+          <div class="muted" style="font-size:11px;">${panel}</div>
+          <div class="med-grid mono">
+            <div class="med-cell"><span class="muted">攻</span> ${md.atk}</div>
+            <div class="med-cell"><span class="muted">血</span> ${(md.hp/1000).toFixed(1)}k</div>
+            <div class="med-cell"><span class="muted">防</span> ${md.def}</div>
+            <div class="med-cell"><span class="muted">速</span> ${md.spd}</div>
+            <div class="med-cell"><span class="muted">暴</span> ${md.cr}%</div>
+            <div class="med-cell"><span class="muted">伤</span> ${md.cd}%</div>
+            <div class="med-cell"><span class="muted">命</span> ${md.eff}%</div>
+            <div class="med-cell"><span class="muted">抗</span> ${md.er}%</div>
+          </div>
+        </div>`;
+      moveTip(e); tip.classList.add('show');
+    }
+    function moveTip(e) {
+      let l = e.clientX - 360; if (l < 10) l = e.clientX + 16;
+      let t = e.clientY - 24; if (t + 320 > window.innerHeight) t = window.innerHeight - 330; if (t < 10) t = 10;
+      tip.style.left = l + 'px'; tip.style.top = t + 'px';
+    }
+
+    async function doEval() {
+      const enhVal = Number(document.getElementById('enhance').value);
+      const substats = [];
+      for (let i=0;i<4;i++) {
+        const k = document.getElementById(`st_${i}`).value;
+        const v = Number(document.getElementById(`sv_${i}`).value);
+        if (k && v > 0) substats.push({ type: k, value: v });
+      }
+      const payload = {
+        tier: document.getElementById('tier').value,
+        gear: {
+          rank: document.getElementById('rank').value,
+          level: enhVal === 90 ? 90 : 85,
+          enhance: enhVal === 90 ? 15 : enhVal,
+          set: setEl.value,
+          gear: slotEl.value,
+          main: { type: mainEl.value },
+          modified: document.getElementById('modified').checked,
+          substats
+        }
+      };
+      const res = await fetch('/api/evaluate', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload) }).then(x => x.json());
+      const hl = document.getElementById('heroList');
+      if (!res.valid) {
+        document.getElementById('vGrade').textContent = res.grade || '!';
+        document.getElementById('vCat').textContent = '待校对';
+        document.getElementById('vAction').textContent = '输入规则校验未通过：' + (res.errors||[]).join('；');
+        document.getElementById('vGs').textContent = '--';
+        document.getElementById('vMc').textContent = '';
+        hl.innerHTML = '';
+        return;
+      }
+      document.getElementById('vCat').textContent = '定位：' + res.category;
+      document.getElementById('vGrade').textContent = res.grade + ' 级';
+      document.getElementById('vGs').textContent = res.fribbels_gs + ' GS';
+      document.getElementById('vAction').textContent = res.action;
+      document.getElementById('vMc').textContent = res.monte_carlo
+        ? `${res.forecast_stage === 'enhance' ? '+15 强化' : '重铸'}预期中位 ${res.monte_carlo.median_gs} GS（常见 ${res.monte_carlo.p25_gs}-${res.monte_carlo.p75_gs}${res.monte_carlo.median_eff_gs ? ` / 有效中位 ${res.monte_carlo.median_eff_gs}` : ''}）${res.reforge_gain_gs == null ? '' : ` · 预计 +${res.reforge_gain_gs} GS`} · 冲 20+ 速概率 ${res.monte_carlo.prob_spd_20}%`
+        : '已满级（无后续强化模拟）';
+      hl.innerHTML = '';
+      if (!res.recommendations.length) {
+        hl.innerHTML = '<div class="muted" style="padding:12px;text-align:center;">暂无高适配流派</div>';
+      } else {
+        res.recommendations.forEach((m, idx) => {
+          const d = document.createElement('div'); d.className='hero-row';
+          d.innerHTML = `<div><strong>${idx+1}. ${m.hero_name}</strong> <span class="muted">· ${m.display_build}</span> ${m.in_set?'<span class="pill">套装吻合</span>':''}<br><span class="muted">${buildLabels(m)[0]}</span></div><div class="mono" style="color:#4ade80;font-weight:700;">规则匹配 ${m.match_score} 分</div>`;
+          d.addEventListener('mouseenter', e => showTip(e, m));
+          d.addEventListener('mousemove', moveTip);
+          d.addEventListener('mouseleave', () => tip.classList.remove('show'));
+          hl.appendChild(d);
+        });
+      }
+    }
+
+    async function callUpdate(url, body) {
+      const log = document.getElementById('updateLog');
+      log.textContent = `正在请求 ${url} ...`;
+      const res = await fetch(url, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{}) }).then(x => x.json());
+      log.textContent = JSON.stringify(res, null, 2);
+      await loadHealth();
+      await doEval();
+    }
+
+    document.getElementById('btnEval').addEventListener('click', doEval);
+    document.getElementById('btnRebuild').addEventListener('click', () => callUpdate('/api/update/rebuild'));
+    document.getElementById('btnSyncBase').addEventListener('click', () => callUpdate('/api/update/sync-fribbels'));
+    document.getElementById('btnRollback').addEventListener('click', () => callUpdate('/api/update/rollback'));
+    document.getElementById('btnSyncHL').addEventListener('click', () => {
+      const raw = document.getElementById('syncHeroesInput').value.trim();
+      const heroes = raw ? raw.split(/[,，]/).map(s => s.trim()).filter(Boolean) : null;
+      callUpdate('/api/update/sync-hero-library', { only_heroes: heroes, max_workers: 1, mode: 'merge' });
+    });
+
+    loadHealth().then(doEval);
+  </script>
+</body>
+</html>

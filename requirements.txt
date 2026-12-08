@@ -1,2 +1,15 @@
 ok-script[default,qt]==3.0.18
 opencv-python-headless==5.1.0.95
+
+# Equipment assessment uses the host's one OpenCV installation.
+# setup.bat installs RapidOCR without the separate opencv-python wheel.
+numpy>=2.0,<3
+Pillow>=10.0
+mss>=9.0.1
+pynput>=1.7.6
+onnxruntime==1.26.0
+shapely==2.2.0
+pyclipper==1.4.0
+PyYAML==6.0.4
+tqdm==4.70.1
+six>=1.15.0

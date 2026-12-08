@@ -9,3 +9,14 @@ screenshots/
 .codex/
 .env
 .env.*
+
+/gear_advisor/data/*
+!/gear_advisor/data/raw/
+!/gear_advisor/data/templates/
+/gear_advisor/data/raw/*
+!/gear_advisor/data/raw/hero_clusters_seed.json
+!/gear_advisor/data/raw/hero_names_zh.json
+!/gear_advisor/data/raw/herodata.json
+!/gear_advisor/data/raw/zh_hero_names.json
+/gear_advisor/build/
+/gear_advisor/dist/
