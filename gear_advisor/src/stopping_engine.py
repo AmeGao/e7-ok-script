@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .account_profile import GOALS, ROLE_WEIGHTS, SPEED_SUPPLY_TARGETS, combo_key, effective_gs, pool_key, role_for_gear
+from .account_profile import GOALS, PRIMARY_SET_DEMAND, ROLE_WEIGHTS, combo_key, effective_gs, pool_key, role_for_gear
 from .gs_engine import (
     FLAT_STATS, FRIBBELS_WEIGHTS, LV88_ROLL_BOUNDS, RIGHT_SLOTS, ROLL_BOUNDS,
     _validate_with_roll_level, calc_fribbels_gs, completed_upgrades, forbidden_substats,
@@ -25,8 +25,8 @@ SPEED_ROLLS = {
     (88, "Heroic"): ((2, 1/3), (3, 1/3), (4, 1/3)),
 }
 SPD_UPGRADE = tuple(ROLL_BOUNDS["Speed"]["reforge"])
-SPEED_BASE_VALUE = 2.8
-UNFILLED_20_SPEED_VALUE = 6.5
+SPEED_BASE_VALUE = 5.0
+FIRST_SPEED_PROBE_VALUE = .12  # Share of terminal value assigned to finding a promising next state.
 CONTINUE_CODES = {"MUST_PUSH", "SPEED_CHECK", "CONTINUE"}
 
 
@@ -157,6 +157,16 @@ def exact_speed_stopping_dp(stage, spd_val, spd_rolls=0, *, level=85, rank="Epic
             "p_gate": outcome.p_gate, "p_core": outcome.p_core, "min_spd_by_stage": lines,
             "min_speed_next": targets[0] if targets else None, "possible_speed_next": targets + ambiguous,
             "goal_speed": goals[0]}
+
+
+def _first_speed_probe(speed, level, roll_level, reforgeable, target, value):
+    """Value just one +3 roll, without assigning it a finished-gear payout."""
+    distribution = SPEED_ROLLS[roll_level, "Epic"]
+    low, high = distribution[0][0], distribution[-1][0]
+    max_remaining = 4 * high + (SPD_UPGRADE[5] if level == 85 and reforgeable else 0)
+    # Count above-minimum speed rolls that still have a path to the target.
+    chance = sum(p for delta, p in distribution if delta > low and speed + delta + max_remaining >= target) / 4
+    return chance * value * FIRST_SPEED_PROBE_VALUE / STEP_COST[0]
 
 
 @lru_cache(maxsize=4096)
@@ -344,7 +354,7 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
             counts["blanks"] <= 1 and counts["finished"] <= 4)
     gate = cat_gap["gatekeeper_gs"]
     active_set = set_gap.get("active", set_gap["demand_k"] > 0)
-    if active_set:
+    if set_gap.get("primary", set_gap["demand_k"] >= PRIMARY_SET_DEMAND):
         alpha = min(.7, max(.18, .30 + .5 * (set_gap["set_mult"] - 1)))
         gate = (1 - alpha) * gate + alpha * set_gap["set_gatekeeper"]
     core = max(gate + 4, cat_gap["core_gs"])
@@ -364,14 +374,11 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
     speed_options = None
     speed_gap = profile["category_slot_gaps"][f"一速|{slot}"]
     if can_test_speed:
-        goals = (max(18, ceil(speed_gap["gatekeeper_gs"])), max(20, ceil(speed_gap["core_gs"])))
-        speed_value = SPEED_BASE_VALUE
-        demand = speed_gap["demand_k"]
-        meta = profile["meta"]
-        if demand and meta["source"] == "gear_txt" and SPEED_SUPPLY_TARGETS[meta["stage_preset"]] == 20:
-            # Price the missing opener slot, not a blanket premium on speed.
-            unfilled = max(0., 1 - speed_gap["supply_at_20_speed"] / demand)
-            speed_value += (UNFILLED_20_SPEED_VALUE - SPEED_BASE_VALUE) * unfilled
+        gate_spd = ceil(speed_gap["gatekeeper_gs"])
+        # Once the rolling replacement line itself exceeds the core reference,
+        # a roll below that replacement line must not earn either payout.
+        goals = (gate_spd, max(gate_spd, ceil(speed_gap["core_gs"])))
+        speed_value = SPEED_BASE_VALUE * speed_gap["gap_mult"] * (.7 + .3 * set_gap["set_mult"])
         legal = set(ROLL_BOUNDS) - {s["type"] for s in subs} - forbidden_substats(slot, gear["main"]["type"])
         unlock_chance = 1 / len(legal) if "Speed" in legal else 0.
         by_speed_rolls = defaultdict(float)
@@ -379,7 +386,7 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
             by_speed_rolls[rolls[spd[0]] if spd[0] is not None else 0] += p
         plans = [(p, exact_speed_stopping_dp(
             stage, spd[1], rolls, level=level, rank=rank, reforgeable=gear.get("reforgeable", True),
-            lambda_=price, value_multiplier=speed_value * speed_gap["gap_mult"] * (.7 + .3 * set_gap["set_mult"]),
+            lambda_=price, value_multiplier=speed_value,
             goals=goals, unlock_chance=unlock_chance, roll_level=roll_level, _all_lines=False,
         )) for rolls, p in by_speed_rolls.items()]
         speed_options = {key: sum(p * option[key] for p, option in plans)
@@ -394,6 +401,14 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
                              min_speed_next=safe_line,
                              min_possible_speed_next=min(possible) if possible else None,
                              goal_speed=goals[0])
+        if (not speed_options["should_continue"] and enhance == 0 and rank == "Epic"
+                and spd[1] == 5 and speed_gap["demand_k"]):
+            probe_roi = _first_speed_probe(
+                spd[1], level, roll_level, gear.get("reforgeable", True), goals[1], speed_value)
+            if probe_roi > price:
+                speed_options.update(spd_roi=probe_roi, should_continue=True, exp_cost=STEP_COST[0],
+                                     gross_exp_cost=STEP_COST[0], p_gate=0., p_core=0.,
+                                     min_speed_next=None, min_possible_speed_next=None, probe_only=True)
     dual = bool(attr["should_continue"] and speed_options and speed_options["should_continue"])
     take_speed = bool(speed_options and speed_options["should_continue"] and
                       (not attr["should_continue"] or speed_options["spd_roi"] > attr["stat_roi"]))
@@ -411,7 +426,9 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
         elif take_speed:
             line = speed_options["min_speed_next"]
             possible = speed_options["min_possible_speed_next"]
-            if next_stage == 15:
+            if speed_options.get("probe_only"):
+                reason = f"只试到 +3，冲 {goals[1]} 速；没跳速度就停，跳了再识别。"
+            elif next_stage == 15:
                 reason = f"最后一档测速，目标 {speed_options['goal_speed']} 速。"
             elif line and line == possible:
                 reason = f"到 {line} 速可续；低于 {line} 速就停测速。"
