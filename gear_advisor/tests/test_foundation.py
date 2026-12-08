@@ -59,6 +59,72 @@ class TestEnhancementPolicy(unittest.TestCase):
             self.assertEqual(solve(0, 5, lambda_=.3), red5)
         self.assertLess((perf_counter() - start) / 100, .005)
 
+    def test_speed_shortage_uses_stage_targets_and_rewards_five_speed_epics(self):
+        builds = [{"hero_id": f"hero-{n}", "category": "纯输出" if n else "一速",
+                   "modes": ["RTA"], "sets": {"set4": ["SpeedSet"]}} for n in range(20)]
+        finished = [self.piece("Helmet", "SpeedSet", 15, ("Health", 2700), (15, 14, speed, 8), id=n)
+                    for n, speed in enumerate((16, 17, 18, 18, 18, 18, 18), 1)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gear.txt"
+            path.write_text(json.dumps({"items": finished}), encoding="utf-8")
+            for stage, threshold, supplied in zip(STAGES, (16, 18, 20, 20), (7, 5, 0, 0)):
+                with self.subTest(stage=stage):
+                    profile, _ = build_profile_from_gear_txt(path, builds, ["RTA"], "balanced", stage_preset=stage)
+                    gap = profile["category_slot_gaps"]["一速|Helmet"]
+                    self.assertEqual(gap["meta_gs"], threshold)
+                    self.assertEqual(gap["supply_at_meta"], supplied)
+                    self.assertEqual((gap["supply_at_18_speed"], gap["supply_at_20_speed"]), (5, 0))
+                    if threshold != 20:
+                        self.assertEqual((gap["gap"], gap["gap_mult"]), (0, .85))
+                        continue
+                    self.assertEqual((gap["gap"], gap["gap_mult"]), (gap["demand_k"], 1.30))
+                    profile["pool_lambda"][POOLS[0]] = 2.29
+                    for level, min_speed in ((85, 7), (88, 8)):
+                        with self.subTest(level=level):
+                            gear = self.piece("Helmet", "AttackSet", 0, ("Health", 500),
+                                              (4, 5, 5, 5), level=level)
+                            decision = evaluate_roi_decision(gear, profile)
+                            self.assertEqual((decision["code"], decision["next_stage"]), ("SPEED_CHECK", 3))
+                            self.assertEqual(decision["speed"]["goal_speed"], 20)
+                            self.assertEqual(decision["speed"]["min_speed_next"], min_speed)
+                            self.assertGreater(decision["speed"]["spd_roi"], 2.29)
+                            gear["substats"][2]["value"] = 4
+                            self.assertFalse(evaluate_roi_decision(gear, profile)["speed"]["should_continue"])
+
+            supplied_twenty = [self.piece("Helmet", "SpeedSet", 15, ("Health", 2700),
+                                          (15, 14, 20, 8), id=f"fast-{n}") for n in range(4)]
+            path.write_text(json.dumps({"items": finished + supplied_twenty}), encoding="utf-8")
+            profile, _ = build_profile_from_gear_txt(path, builds, ["RTA"], "balanced", stage_preset="endgame_rta")
+            gap = profile["category_slot_gaps"]["一速|Helmet"]
+            self.assertEqual((gap["supply_at_meta"], gap["supply_at_20_speed"], gap["gap"]), (4, 4, 0))
+            profile["pool_lambda"][POOLS[0]] = 2.29
+            gear = self.piece("Helmet", "AttackSet", 0, ("Health", 500), (4, 5, 5, 5))
+            self.assertFalse(evaluate_roi_decision(gear, profile)["speed"]["should_continue"])
+
+    def test_fractional_backup_sets_keep_their_demand_and_bounded_shortage_multiplier(self):
+        common = {"category": "纯输出", "modes": ["RTA"]}
+        builds = [{**common, "hero_id": f"hero-{n}", "sets": {"set4": ["SpeedSet"]},
+                   "usage_rate": .75} for n in range(60)]
+        backups = ("RiposteSet", "WarfareSet", "AttackSet")
+        builds += [{**common, "hero_id": f"hero-{n}",
+                    "sets": {"set4": list(backups), "set2": ["DefenseSet"]}, "usage_rate": .25} for n in range(4)]
+        gear = self.piece("Weapon", "SpeedSet", 15, ("Attack", 500), (10, 14, 12, 14), id="weapon")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gear.txt"
+            path.write_text(json.dumps({"items": [gear]}), encoding="utf-8")
+            profile, _ = build_profile_from_gear_txt(path, builds, ["RTA"], "balanced")
+        gaps = profile["set_slot_gaps"]
+        for set_key, expected in zip((*backups, "DefenseSet"), (.20, .20, .20, .31)):
+            with self.subTest(set_key=set_key):
+                gap = gaps[f"{set_key}|Helmet"]
+                self.assertTrue(gap["active"])
+                self.assertEqual((gap["demand_k"], gap["supply_at_meta"]), (expected, 0))
+                self.assertLessEqual(gap["set_mult"], 1.15)
+                self.assertNotEqual(gap["band"], "极缺")
+        main = gaps["SpeedSet|Helmet"]
+        self.assertGreater(main["demand_k"], 1)
+        self.assertEqual((main["supply_at_meta"], main["band"], main["set_mult"]), (0, "极缺", 1.65))
+
     def test_flat_right_side_never_enters_stat_route(self):
         profile = build_preset_profile("late_pvp", ["RTA", "GVG"], "balanced", self.builds)
         for pool in POOLS:

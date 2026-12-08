@@ -936,6 +936,8 @@ class MainOverlayWindow(QMainWindow):
         if meta.get("version") != PROFILE_VERSION:
             self.profile = build_preset_profile(meta["stage_preset"], meta["modes"], meta["goal_mode"],
                                                 self.library["builds"])
+            if meta.get("version") == 2 and "planning_budgets" in meta:
+                self.profile["meta"]["planning_budgets"] = meta["planning_budgets"]
             if source is None and meta["source"] == "gear_txt":
                 self._profile_error = "找不到原始存档，暂用阶段预设。重新导入 gear.txt 可刷新清单。"
         self._rec_worker: Optional[MultiRecognizeWorker] = None

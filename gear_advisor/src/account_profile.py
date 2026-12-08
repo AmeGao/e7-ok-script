@@ -12,7 +12,7 @@ from .gs_engine import FLAT_STATS, FRIBBELS_WEIGHTS, MAIN_STATS_BY_SLOT, RIGHT_S
 from .schema import DEFAULT_MODES, PLAY_MODES, SET2_KEYS, SET4_KEYS, VALID_CATEGORIES, VALID_SETS
 
 SLOTS = tuple(MAIN_STATS_BY_SLOT)
-PROFILE_VERSION = 2
+PROFILE_VERSION = 3
 STAGES = {
     # finished GS floor, effective GS floor, account scope, equipment/accessory opportunity cost
     "starter_pve": (52., 50., 14, .75, .95),
@@ -20,6 +20,7 @@ STAGES = {
     "late_pvp": (64., 54., 55, 1.60, 2.00),
     "endgame_rta": (69., 57., 80, 2.05, 2.55),
 }
+SPEED_SUPPLY_TARGETS = {"starter_pve": 16, "mid_gvg": 18, "late_pvp": 20, "endgame_rta": 20}
 GOALS = {"balanced": (1., 3.), "breadth": (1.35, 2.8), "ceiling": (.75, 3.4)}
 POOLS = ("equipment_charm_lambda", "accessory_charm_lambda")
 PVE_ONLY_SETS = {"RageSet", "UnitySet"}
@@ -151,6 +152,9 @@ def _line(values, demand, baseline, *, min_rank=1):
 def _shape_profile(stage, modes, goal, builds, snapshot=None):
     stage, modes, goal = preferences(stage, modes, goal)
     raw_floor, role_baseline, scope, equip, accessory = STAGES[stage]
+    speed_target = SPEED_SUPPLY_TARGETS[stage]
+    mature = speed_target == 20
+    min_speed_target = min(SPEED_SUPPLY_TARGETS.values())
     rows = snapshot["items"] if snapshot is not None else ()
     finished = sum(row["gear"]["enhance"] == 15 for row in rows)
     hero_rows = snapshot.get("hero_rows", ()) if snapshot is not None else ()
@@ -181,7 +185,7 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
                 set_supply[gear["set"], slot].append((calc_fribbels_gs(gear["substats"]), value))
             if slot != "Boots":
                 speed = next((s["value"] for s in gear["substats"] if s["type"] == "Speed"), 0)
-                if speed >= 18:
+                if speed >= min_speed_target:
                     role_supply["一速", slot].append(speed)
         elif gear["enhance"] == 0:
             combos[combo_key(gear)]["blanks"] += 1
@@ -191,32 +195,36 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
         for role in sorted(VALID_CATEGORIES):
             speed = role == "一速"
             k = round(demand[role], 2) if not (speed and slot == "Boots") else 0
-            role_floor = 18. if speed else role_baseline
+            role_floor = speed_target if speed else role_baseline
             observed = benchmarks.get(role)
             community = round(max(role_floor, min(role_floor + 7, median(observed))), 1) if observed and not speed else role_floor
             values = role_supply[role, slot]
-            guard, core = _line(values, k, role_floor, min_rank=3) if snapshot is not None and k else (role_floor, role_floor + 5)
-            if speed:
-                core = max(22., guard + 2, core - 1)
-                guard = max(18., guard)
+            line_floor = max(18, role_floor) if speed else role_floor
+            guard, core = _line(values, k, line_floor, min_rank=3) if snapshot is not None and k else (line_floor, line_floor + 5)
             supplied = sum(value >= community for value in values)
             gap = max(0., k - supplied)
+            if speed:
+                guard = max(line_floor, guard)
+                # Replenish 20-speed supply before chasing an upgrade target.
+                if mature and snapshot is not None and gap:
+                    core = guard + 2
+                else:
+                    core = max(22., guard + 2, core - 1)
             mult = 1. if snapshot is None or not k else .85 + .45 * min(1., gap / k)
             categories[f"{role}|{slot}"] = {
                 "demand_k": k, "meta_gs": community, "supply_at_meta": supplied,
-                "supply_at_18_speed": len(values) if speed else 0,
+                "supply_at_18_speed": sum(v >= 18 for v in values) if speed else 0,
                 "supply_at_20_speed": sum(v >= 20 for v in values) if speed else 0,
                 "gap": round(gap, 2), "gatekeeper_gs": round(guard, 1), "core_gs": round(core, 1),
                 "gap_mult": round(mult, 3), "metric": "speed" if speed else "effective_gs",
             }
         for set_key in VALID_SETS:
             k = round(set_demand[set_key], 2)
-            # Keep a spare for gear shared by several target heroes. A set
-            # appearing on just one alternative build is not a shared need.
-            mature = stage in ("late_pvp", "endgame_rta")
+            # Keep a spare for shared needs of at least one piece. Fractional
+            # alternatives can be tracked, but don't get a two-piece target.
             shared_need = (k >= .5 and set_users[set_key] >= 2 or
                            mature and k >= .2 and set_users[set_key] >= 4)
-            if shared_need and mature:
+            if shared_need and mature and k >= 1.:
                 k = max(k, 2.)
             available = set_supply[set_key, slot]
             supplied = sum(gs >= raw_floor for gs, _ in available)
@@ -230,6 +238,8 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
                 mult, band = .88, "非主力套装"
             elif snapshot is None:
                 mult, band = 1., "预设"
+            elif k < 1. and not supplied:
+                mult, band = 1.15, "少量缺口"
             elif coverage < .35:
                 mult, band = 1.65 - .30 * (coverage / .35), "极缺"
             elif coverage < .85:

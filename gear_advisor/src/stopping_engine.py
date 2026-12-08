@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from .account_profile import GOALS, ROLE_WEIGHTS, combo_key, effective_gs, pool_key, role_for_gear
+from .account_profile import GOALS, ROLE_WEIGHTS, SPEED_SUPPLY_TARGETS, combo_key, effective_gs, pool_key, role_for_gear
 from .gs_engine import (
     FLAT_STATS, FRIBBELS_WEIGHTS, LV88_ROLL_BOUNDS, RIGHT_SLOTS, ROLL_BOUNDS,
     _validate_with_roll_level, calc_fribbels_gs, completed_upgrades, forbidden_substats,
@@ -25,6 +25,8 @@ SPEED_ROLLS = {
     (88, "Heroic"): ((2, 1/3), (3, 1/3), (4, 1/3)),
 }
 SPD_UPGRADE = tuple(ROLL_BOUNDS["Speed"]["reforge"])
+SPEED_BASE_VALUE = 2.8
+UNFILLED_20_SPEED_VALUE = 6.5
 CONTINUE_CODES = {"MUST_PUSH", "SPEED_CHECK", "CONTINUE"}
 
 
@@ -363,6 +365,13 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
     speed_gap = profile["category_slot_gaps"][f"一速|{slot}"]
     if can_test_speed:
         goals = (max(18, ceil(speed_gap["gatekeeper_gs"])), max(20, ceil(speed_gap["core_gs"])))
+        speed_value = SPEED_BASE_VALUE
+        demand = speed_gap["demand_k"]
+        meta = profile["meta"]
+        if demand and meta["source"] == "gear_txt" and SPEED_SUPPLY_TARGETS[meta["stage_preset"]] == 20:
+            # Price the missing opener slot, not a blanket premium on speed.
+            unfilled = max(0., 1 - speed_gap["supply_at_20_speed"] / demand)
+            speed_value += (UNFILLED_20_SPEED_VALUE - SPEED_BASE_VALUE) * unfilled
         legal = set(ROLL_BOUNDS) - {s["type"] for s in subs} - forbidden_substats(slot, gear["main"]["type"])
         unlock_chance = 1 / len(legal) if "Speed" in legal else 0.
         by_speed_rolls = defaultdict(float)
@@ -370,7 +379,7 @@ def evaluate_roi_decision(gear, profile, *, validated=None):
             by_speed_rolls[rolls[spd[0]] if spd[0] is not None else 0] += p
         plans = [(p, exact_speed_stopping_dp(
             stage, spd[1], rolls, level=level, rank=rank, reforgeable=gear.get("reforgeable", True),
-            lambda_=price, value_multiplier=2.8 * speed_gap["gap_mult"] * (.7 + .3 * set_gap["set_mult"]),
+            lambda_=price, value_multiplier=speed_value * speed_gap["gap_mult"] * (.7 + .3 * set_gap["set_mult"]),
             goals=goals, unlock_chance=unlock_chance, roll_level=roll_level, _all_lines=False,
         )) for rolls, p in by_speed_rolls.items()]
         speed_options = {key: sum(p * option[key] for p, option in plans)
