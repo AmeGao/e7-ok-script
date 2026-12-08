@@ -770,8 +770,10 @@ class CollapsibleGearCard(QFrame):
             if self._saved_decision and res["valid"]:
                 res.update(roi_decision=self._saved_decision, action=self._saved_decision["action"])
             elif gear["enhance"] < 15 and res["valid"]:
-                res["roi_unavailable"] = (self._saved_item or {}).get(
-                    "roi_unavailable", "强化清单刷新后会显示下档建议。")
+                if reason := (self._saved_item or {}).get("roi_unavailable"):
+                    res["roi_unavailable"] = reason
+                else:
+                    res["roi_pending"] = True
             self.btn_edit_toggle.hide()
         elif self._inventory_lookup:
             observed = dict(gear)

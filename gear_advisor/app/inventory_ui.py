@@ -17,7 +17,7 @@ from src.inventory import appearance_key, build_inventory
 from src.schema import VALID_SETS
 from src.stopping_engine import roi_unavailable_reason
 
-from .advice import advice_copy
+from .advice import NO_ENHANCEMENT_ADVICE, advice_copy
 from .strategy_ui import GearDetailPane
 
 
@@ -197,6 +197,7 @@ class InventoryPage(QWidget):
         splitter.setHandleWidth(10)
         splitter.setChildrenCollapsible(False)
         self.table = QTableView()
+        theme.style(self.table, "QTableView::item { padding: 0 4px; }")
         self.model = InventoryTable(self)
         self.table.setModel(self.model)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -211,6 +212,11 @@ class InventoryPage(QWidget):
         header = self.table.horizontalHeader()
         header.setFixedHeight(34)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        for column, width in ((2, 50), (3, 50), (4, 54), (6, 124)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.Fixed)
+            self.table.setColumnWidth(column, width)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Interactive)
+        self.table.setColumnWidth(5, 96)
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
         self.table.selectionModel().currentRowChanged.connect(self._select)
         splitter.addWidget(self.table)
@@ -271,7 +277,7 @@ class InventoryPage(QWidget):
                 if headline == "停手":
                     headline = "立刻停手"
             elif key in self._decisions:
-                headline, reason = "未排期", roi_unavailable_reason(gear)
+                headline, reason = NO_ENHANCEMENT_ADVICE, roi_unavailable_reason(gear)
                 item = {**item, "roi_unavailable": reason}
             else:
                 headline, reason = "待评估", "在强化清单刷新后查看下档建议"

@@ -9,6 +9,7 @@ from src.stopping_engine import CONTINUE_CODES
 
 
 SUPPLY_LABELS = {"tight": "紧缺", "normal": "正常", "ample": "充裕"}
+NO_ENHANCEMENT_ADVICE = "不提供强化建议"
 
 
 def supply_summary(pool_supply):
@@ -46,7 +47,9 @@ def advice_copy(gear, evaluation):
     if decision:
         return decision_headline(decision), decision["reason"]
     if evaluation.get("roi_unavailable"):
-        return "未排期", evaluation["roi_unavailable"]
+        return NO_ENHANCEMENT_ADVICE, evaluation["roi_unavailable"]
+    if evaluation.get("roi_pending"):
+        return "待评估", "强化清单刷新后会显示下档建议。"
 
     old_action = evaluation["action"]
     step = re.search(r"\+\d+", old_action)

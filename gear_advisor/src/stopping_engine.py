@@ -337,14 +337,14 @@ def evaluate_stat_stopping(gear, enriched, *, gate, core, category, lambda_, rew
 def roi_scope_issue(gear):
     level, rank, enhance = gear["level"], gear["rank"], gear["enhance"]
     if level not in (85, 88):
-        return f"非 85/88 级（当前 {level} 级）"
+        return f"{level} 级（仅支持 85/88 级）"
     if rank not in ("Epic", "Heroic"):
         label = {"Rare": "蓝装", "Good": "绿装", "Normal": "白装"}.get(rank, rank)
-        return f"只支持红装和紫装（当前 {label}）"
+        return f"{label}（仅支持红装和紫装）"
     if not 0 <= enhance < 15:
         return "没有可评估的下一档强化"
     if gear.get("modified"):
-        return "已打转换石"
+        return "已使用转换石"
     if gear["set"] not in VALID_SETS:
         return "套装未识别"
     return None
@@ -356,7 +356,7 @@ def roi_unavailable_reason(gear):
     if issue is None:
         (ok, errors, _), _ = _validate_with_roll_level(gear, gear["level"])
         issue = "现有词条无法还原强化跳点" if ok else f"词条校验未通过：{errors[0]}"
-    return f"{issue}，不参与 ROI 排期"
+    return issue
 
 
 def evaluate_roi_decision(gear, profile, *, validated=None):

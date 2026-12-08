@@ -20,7 +20,7 @@ from src.roi_report import POOL_NAMES, export_report, gear_label
 from src.schema import PLAY_MODES, VALID_SETS
 from src.stopping_engine import CONTINUE_CODES, roi_unavailable_reason
 
-from .advice import SUPPLY_LABELS, decision_badge, supply_summary
+from .advice import NO_ENHANCEMENT_ADVICE, SUPPLY_LABELS, decision_badge, supply_summary
 from .home_state import report_counts
 from .ui_kit import SectionHeader, SurfaceCard, text_label
 
@@ -497,7 +497,7 @@ class StrategyPage(QWidget):
                 decision = row["decision"]
                 gear_title = gear_label(row)
                 if not decision:
-                    action, tone, metric = "未排期", "neutral", roi_unavailable_reason(row["gear"])
+                    action, tone, metric = NO_ENHANCEMENT_ADVICE, "neutral", roi_unavailable_reason(row["gear"])
                 else:
                     action, tone = decision_badge(decision)
                     if tone == "speed":

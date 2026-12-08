@@ -24,7 +24,7 @@ BUNDLE = Path(config["gear_advisor_root"])
 if str(BUNDLE) not in sys.path:
     sys.path.append(str(BUNDLE))
 
-from app.advice import forecast_captions
+from app.advice import advice_copy, forecast_captions
 from app.config import AppConfig
 from app.home_state import overview_data, save_queue_summary
 from app.hud_overlay import SingleGearToastOverlay, single_gear_toast_copy
@@ -165,7 +165,8 @@ class ClientShellTest(unittest.TestCase):
                     "substats": [{"type": stat, "value": value} for stat, value in (
                         ("AttackPercent", 8), ("CriticalHitChancePercent", 5),
                         ("CriticalHitDamagePercent", 7), ("Speed", 4))]}
-            source.write_text(json.dumps({"items": [gear]}), encoding="utf-8")
+            modified = {**gear, "id": "modified", "enhance": 3, "modified": True}
+            source.write_text(json.dumps({"items": [gear, modified]}), encoding="utf-8")
             manager = AccountProfileManager(root)
             profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
             # An old numeric budget must not masquerade as a new user-selected supply level.
@@ -193,10 +194,11 @@ class ClientShellTest(unittest.TestCase):
                 self.assertEqual(saved["planning_budgets"], dict(zip(POOLS, (18., 2.7))))
                 self.assertIn("装备石：充裕 · 饰品石：紧缺 · 筛出", page.status.text())
                 self.assertNotIn("净耗", page.lists[0].item(0).text())
+                self.assertIn("不提供强化建议\n已使用转换石", page.lists[2].item(0).text())
             finally:
                 page.shutdown()
 
-    def test_inventory_shows_why_an_item_was_not_scheduled(self):
+    def test_inventory_shows_why_an_item_has_no_enhancement_advice(self):
         factory = Mock(side_effect=lambda *_: QWidget())
         page = InventoryPage(factory, theme=AdvisorTheme())
         self.addCleanup(page.deleteLater)
@@ -205,14 +207,19 @@ class ClientShellTest(unittest.TestCase):
             {"id": "a", "owner": "", "gear": gear, "evaluation": {"valid": True, "fribbels_gs": 20}},
             {"id": "b", "owner": "", "gear": {**gear, "level": 85, "modified": True},
              "evaluation": {"valid": True, "fribbels_gs": 19}},
+            {"id": "c", "owner": "", "gear": {**gear, "level": 85, "rank": "Rare"},
+             "evaluation": {"valid": True, "fribbels_gs": 18}},
         ]
         page.set_inventory(SimpleNamespace(items=items, snapshot={"source": "gear.txt"}))
         self.assertEqual(page.model.index(0, 6).data(), "待评估")
         page.set_report({"rows": [{**item, "decision": None} for item in items]})
-        self.assertEqual(page.model.index(0, 6).data(), "未排期")
-        self.assertEqual(page.model.index(0, 7).data(), "非 85/88 级（当前 75 级），不参与 ROI 排期")
-        self.assertEqual(page.model.index(1, 7).data(), "已打转换石，不参与 ROI 排期")
-        self.assertEqual(factory.call_args.args[2]["roi_unavailable"], page.model.index(0, 7).data())
+        self.assertEqual(page.model.index(0, 6).data(), "不提供强化建议")
+        self.assertEqual(page.model.index(0, 7).data(), "75 级（仅支持 85/88 级）")
+        self.assertEqual(page.model.index(1, 7).data(), "已使用转换石")
+        self.assertEqual(page.model.index(2, 7).data(), "蓝装（仅支持红装和紫装）")
+        detail = advice_copy(gear, factory.call_args.args[2])
+        self.assertEqual(detail, (page.model.index(0, 6).data(), page.model.index(0, 7).data()))
+        self.assertEqual(advice_copy(gear, {"roi_pending": True})[0], "待评估")
 
     def test_local_gui_disables_automatic_shortcuts_before_start(self):
         from ok.util.GlobalConfig import CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
