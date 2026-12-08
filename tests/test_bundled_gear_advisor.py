@@ -42,6 +42,7 @@ class BundledGearAdvisorTest(unittest.TestCase):
             raw.mkdir(parents=True)
             legacy = build_preset_profile("late_pvp", ["RTA", "GVG"], "balanced", [])
             legacy["meta"].pop("version")
+            legacy["meta"].pop("pool_supply")
             legacy["meta"].update(source="gear_txt", gear_path=str(isolated_root / "old.txt"),
                                   planning_budgets=dict(zip(POOLS, (53.8, 44.1))))
             AccountProfileManager(isolated_root).save(legacy)
@@ -62,7 +63,8 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 tab.panel.pages.setCurrentIndex(2)
                 self.assertEqual(tab.panel.pages.currentIndex(), 2)
                 self.assertIs(tab.panel.pages.currentWidget(), tab.panel.inventory_page)
-                self.assertEqual([tab.panel.strategy_page.budgets[pool].value() for pool in POOLS], [8., 5.])
+                self.assertEqual([tab.panel.strategy_page.pool_supply[pool].currentData() for pool in POOLS],
+                                 ["normal", "normal"])
                 for page, index in zip(tab.panel.nav_buttons, (0, 1, 2)):
                     page.click()
                     self.assertEqual(tab.panel.pages.currentIndex(), index)
@@ -91,6 +93,8 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 self.assertEqual((card.last_gear["level"], card.last_gear["enhance"]), (85, 3))
                 self.assertTrue(card.last_eval["valid"])
                 self.assertIn("roi_decision", card.last_eval)
+                self.assertNotIn("ROI", card.lbl_roi.text())
+                self.assertIn("参考 ROI", card.roi_note.toolTip())
                 self.assertEqual(tab.panel.pages.currentIndex(), 0)
                 self.assertTrue(card._expanded)
                 self.assertTrue(tab.panel.filter_bar.isHidden())
@@ -118,15 +122,16 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 strategy.html_button.click()
                 self.assertEqual(len(list((isolated_root / "data/reports").glob("*/强化清单.html"))), 1)
 
-                strategy.budgets[POOLS[0]].setValue(0)
                 previous = strategy.report
+                supply = strategy.pool_supply[POOLS[0]]
+                supply.setCurrentIndex(supply.findData("tight"))
                 until = time.monotonic() + 10
                 while strategy.report is previous and time.monotonic() < until:
                     app.processEvents()
                     time.sleep(.02)
                 self.assertIsNot(strategy.report, previous, strategy.status.text())
-                self.assertEqual(strategy.report["pools"][POOLS[0]]["budget"], 0)
-                self.assertEqual(strategy.report["pools"][POOLS[0]]["selected"], [])
+                self.assertEqual(strategy.report["pools"][POOLS[0]]["budget"], 3.6)
+                self.assertEqual(strategy.report["meta"]["pool_supply"][POOLS[0]], "tight")
                 tab.panel.btn_inventory.click()
                 inventory_page = tab.panel.inventory_page
                 self.assertEqual(inventory_page.model.rowCount(), 1)

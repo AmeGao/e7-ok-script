@@ -24,6 +24,9 @@ SPEED_BASELINES = {"starter_pve": 16, "mid_gvg": 18, "late_pvp": 20, "endgame_rt
 PRIMARY_SET_DEMAND = 1.2
 GOALS = {"balanced": (1., 3.), "breadth": (1.35, 2.8), "ceiling": (.75, 3.4)}
 POOLS = ("equipment_charm_lambda", "accessory_charm_lambda")
+TRIAL_BUDGETS = {"starter_pve": (6., 4.), "mid_gvg": (7., 4.5),
+                 "late_pvp": (8., 5.), "endgame_rta": (10., 6.)}
+POOL_SUPPLY_MULTIPLIERS = {"tight": .45, "normal": 1., "ample": 1.8}
 PVE_ONLY_SETS = {"RageSet", "UnitySet"}
 SLOT_NAMES = dict(zip(SLOTS, ("武器", "头盔", "铠甲", "项链", "戒指", "鞋子")))
 
@@ -54,6 +57,21 @@ def preferences(stage, modes, goal):
     if stage not in STAGES or goal not in GOALS or not modes or not modes.issubset(PLAY_MODES):
         raise ValueError("请选择有效账号阶段、目标玩法和强化偏好")
     return stage, [mode for mode in PLAY_MODES if mode in modes], goal
+
+
+def pool_supply_settings(pool_supply=None):
+    if pool_supply is None:
+        pool_supply = {}
+    if not isinstance(pool_supply, dict) or any(
+            not isinstance(value, str) or value not in POOL_SUPPLY_MULTIPLIERS for value in pool_supply.values()):
+        raise ValueError("强化材料宽裕度无效")
+    return {pool: pool_supply.get(pool, "normal") for pool in POOLS}
+
+
+def budgets_for_supply(stage, pool_supply=None):
+    supply = pool_supply_settings(pool_supply)
+    return {pool: baseline * POOL_SUPPLY_MULTIPLIERS[supply[pool]]
+            for pool, baseline in zip(POOLS, TRIAL_BUDGETS[stage])}
 
 
 def role_for_gear(gear):
@@ -276,8 +294,10 @@ def _shape_profile(stage, modes, goal, builds, snapshot=None):
     }
 
 
-def build_preset_profile(stage_preset, modes, goal_mode, builds):
-    return _shape_profile(stage_preset, modes, goal_mode, builds)
+def build_preset_profile(stage_preset, modes, goal_mode, builds, *, pool_supply=None):
+    profile = _shape_profile(stage_preset, modes, goal_mode, builds)
+    profile["meta"]["pool_supply"] = pool_supply_settings(pool_supply)
+    return profile
 
 
 def shortage_summary(profile, limit=5):
@@ -290,13 +310,16 @@ def shortage_summary(profile, limit=5):
 
 
 def build_profile_from_gear_txt(gear_txt_path, builds, modes, goal_mode, progress_cb=None, *,
-                                stage_preset="late_pvp", budgets=None):
+                                stage_preset="late_pvp", budgets=None, pool_supply=None):
     from .inventory import read_fribbels
     from .roi_report import calibrate_inventory
     path = Path(gear_txt_path)
     snapshot = read_fribbels(path, include_hero_context=True)
     profile = _shape_profile(stage_preset, modes, goal_mode, builds, snapshot)
     profile["meta"]["gear_path"] = str(path.resolve())
+    profile["meta"]["pool_supply"] = pool_supply_settings(pool_supply)
+    if budgets is None and pool_supply is not None:
+        budgets = budgets_for_supply(stage_preset, profile["meta"]["pool_supply"])
     report = calibrate_inventory(snapshot, profile, progress_cb, budgets=budgets)
     return profile, report
 
@@ -311,6 +334,7 @@ class AccountProfileManager:
         result = json.loads(self.path.read_text(encoding="utf-8"))
         meta = result["meta"]
         preferences(meta["stage_preset"], meta["modes"], meta["goal_mode"])
+        meta["pool_supply"] = pool_supply_settings(meta.get("pool_supply"))
         if meta["source"] not in ("preset", "gear_txt") or any(
                 not isfinite(result["pool_lambda"][key]) or result["pool_lambda"][key] <= 0 for key in POOLS):
             raise ValueError("强化画像来源或池线不合法")

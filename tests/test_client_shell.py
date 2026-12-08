@@ -28,6 +28,7 @@ from app.advice import forecast_captions
 from app.config import AppConfig
 from app.home_state import overview_data, save_queue_summary
 from app.hud_overlay import SingleGearToastOverlay, single_gear_toast_copy
+from app.inventory_ui import InventoryPage
 from app.overlay_ui import MODERN_QSS, MainOverlayWindow
 from app.settings_dialog import SettingsDialog
 from app.strategy_ui import StrategyPage
@@ -74,7 +75,7 @@ class ClientShellTest(unittest.TestCase):
     def test_home_state_and_shortcut_navigation(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
+            profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [], pool_supply={POOLS[1]: "tight"})
             profile["meta"].update(source="gear_txt", gear_path=str(root / "gear.txt"), gear_count=2629)
             profile["set_slot_gaps"]["SpeedSet|Helmet"].update(demand_k=6, supply_at_meta=1,
                                                               active=True, primary=True, band="极缺")
@@ -82,7 +83,7 @@ class ClientShellTest(unittest.TestCase):
             report = {"meta": profile["meta"], "pools": dict(zip(POOLS, ({"selected": [1, 2]}, {"selected": [3]}))),
                       "unfinished": [4, 5, 6, 7]}
             save_queue_summary(root, report)
-            meta, _, gaps, counts = overview_data(root)
+            meta, gaps, counts = overview_data(root)
             self.assertEqual((meta["gear_count"], gaps[0]["slot"], counts), (2629, "Helmet", [2, 1, 4]))
 
             game = SimpleNamespace(exists=True, pos_valid=True, real_width=1920, real_height=1080,
@@ -111,6 +112,7 @@ class ClientShellTest(unittest.TestCase):
                     self.assertIn("1920×1080", home.connection.text())
                     self.assertIn("2,629", home.waterline.text())
                     self.assertIn("速度套 · 头盔", home.gaps.text())
+                    self.assertEqual(home.material_supply.text(), "装备石：正常 · 饰品石：紧缺")
                     self.assertIn("待核查 4 件", home.queue_note.text())
                     self.assertGreaterEqual(home.queue_note.height(), home.queue_note.sizeHint().height())
                     clickable = [card for card in home.findChildren(SurfaceCard) if card.open_on_click]
@@ -153,6 +155,64 @@ class ClientShellTest(unittest.TestCase):
             self.assertFalse(home._refresh_timer.isActive())
             host_theme.changed.emit()
             refresh.assert_called_once_with(home.theme)
+
+    def test_material_selectors_rebase_on_stage_and_persist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "gear.txt"
+            gear = {"id": "one", "gear": "Weapon", "set": "SpeedSet", "rank": "Epic", "level": 85,
+                    "enhance": 0, "main": {"type": "Attack", "value": 100},
+                    "substats": [{"type": stat, "value": value} for stat, value in (
+                        ("AttackPercent", 8), ("CriticalHitChancePercent", 5),
+                        ("CriticalHitDamagePercent", 7), ("Speed", 4))]}
+            source.write_text(json.dumps({"items": [gear]}), encoding="utf-8")
+            manager = AccountProfileManager(root)
+            profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
+            # An old numeric budget must not masquerade as a new user-selected supply level.
+            profile["meta"].pop("pool_supply")
+            profile["meta"]["planning_budgets"] = dict(zip(POOLS, (2., 20.)))
+            manager.save(profile)
+            page = StrategyPage(manager, manager.load(), list, lambda *_: QWidget(), Mock(), Mock(), theme=AdvisorTheme())
+            self.addCleanup(page.deleteLater)
+            equip, accessory = (page.pool_supply[pool] for pool in POOLS)
+            try:
+                self.assertEqual((equip.currentData(), accessory.currentData()), ("normal", "normal"))
+                equip.setCurrentIndex(equip.findData("ample"))
+                accessory.setCurrentIndex(accessory.findData("tight"))
+                supply = dict(zip(POOLS, ("ample", "tight")))
+                page.set_source(source)
+                self.assertTrue(page.job.wait(5000))
+                self.app.processEvents()
+                self.assertEqual(manager.load()["meta"]["planning_budgets"], dict(zip(POOLS, (14.4, 2.25))))
+                page.stage.setCurrentIndex(page.stage.findData("endgame_rta"))
+                page.refresh()
+                self.assertTrue(page.job.wait(5000))
+                self.app.processEvents()
+                saved = manager.load()["meta"]
+                self.assertEqual(saved["pool_supply"], supply)
+                self.assertEqual(saved["planning_budgets"], dict(zip(POOLS, (18., 2.7))))
+                self.assertIn("装备石：充裕 · 饰品石：紧缺 · 筛出", page.status.text())
+                self.assertNotIn("净耗", page.lists[0].item(0).text())
+            finally:
+                page.shutdown()
+
+    def test_inventory_shows_why_an_item_was_not_scheduled(self):
+        factory = Mock(side_effect=lambda *_: QWidget())
+        page = InventoryPage(factory, theme=AdvisorTheme())
+        self.addCleanup(page.deleteLater)
+        gear = {"gear": "Weapon", "set": "SpeedSet", "level": 75, "rank": "Epic", "enhance": 0}
+        items = [
+            {"id": "a", "owner": "", "gear": gear, "evaluation": {"valid": True, "fribbels_gs": 20}},
+            {"id": "b", "owner": "", "gear": {**gear, "level": 85, "modified": True},
+             "evaluation": {"valid": True, "fribbels_gs": 19}},
+        ]
+        page.set_inventory(SimpleNamespace(items=items, snapshot={"source": "gear.txt"}))
+        self.assertEqual(page.model.index(0, 6).data(), "待评估")
+        page.set_report({"rows": [{**item, "decision": None} for item in items]})
+        self.assertEqual(page.model.index(0, 6).data(), "未排期")
+        self.assertEqual(page.model.index(0, 7).data(), "非 85/88 级（当前 75 级），不参与 ROI 排期")
+        self.assertEqual(page.model.index(1, 7).data(), "已打转换石，不参与 ROI 排期")
+        self.assertEqual(factory.call_args.args[2]["roi_unavailable"], page.model.index(0, 7).data())
 
     def test_local_gui_disables_automatic_shortcuts_before_start(self):
         from ok.util.GlobalConfig import CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT

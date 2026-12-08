@@ -632,6 +632,9 @@ class CollapsibleGearCard(QFrame):
             sub_grid.addWidget(sp, i // 2, (i % 2) * 2 + 1)
         eb_lay.addLayout(sub_grid)
         b_lay.addWidget(self.edit_box)
+        self.roi_note = QLabel("计算参考")
+        self.theme.style(self.roi_note, "color: %text_secondary%; font-size: 12px;")
+        b_lay.addWidget(self.roi_note, 0, Qt.AlignmentFlag.AlignLeft)
         outer.addWidget(self.body)
 
         self.cb_slot.currentIndexChanged.connect(self._refresh_main_options)
@@ -767,7 +770,8 @@ class CollapsibleGearCard(QFrame):
             if self._saved_decision and res["valid"]:
                 res.update(roi_decision=self._saved_decision, action=self._saved_decision["action"])
             elif gear["enhance"] < 15 and res["valid"]:
-                res["roi_unavailable"] = "没有可用的续强建议；装备库会随强化清单刷新。"
+                res["roi_unavailable"] = (self._saved_item or {}).get(
+                    "roi_unavailable", "强化清单刷新后会显示下档建议。")
             self.btn_edit_toggle.hide()
         elif self._inventory_lookup:
             observed = dict(gear)
@@ -808,6 +812,9 @@ class CollapsibleGearCard(QFrame):
         detail = advice_detail_html(gear, res) if res.get("valid") else ""
         self.theme.rich(self.lbl_roi, detail)
         self.lbl_roi.setVisible(bool(detail))
+        decision = res.get("roi_decision") if res.get("valid") else None
+        self.roi_note.setVisible(bool(decision))
+        self.roi_note.setToolTip(f"参考 ROI {decision['roi']:.2f}" if decision else "")
 
         rank_cn = "红" if gear["rank"] == "Epic" else "紫"
         rank_col = "%epic%" if gear["rank"] == "Epic" else "%heroic%"
@@ -955,7 +962,7 @@ class MainOverlayWindow(QMainWindow):
         meta = self.profile["meta"]
         if meta.get("version") != PROFILE_VERSION:
             self.profile = build_preset_profile(meta["stage_preset"], meta["modes"], meta["goal_mode"],
-                                                self.library["builds"])
+                                                self.library["builds"], pool_supply=meta.get("pool_supply"))
             if meta.get("version") in (2, 3) and "planning_budgets" in meta:
                 self.profile["meta"]["planning_budgets"] = meta["planning_budgets"]
             if source is None and meta["source"] == "gear_txt":
@@ -1927,7 +1934,7 @@ class MainOverlayWindow(QMainWindow):
         meta = self.profile["meta"]
         if meta["source"] == "preset":
             self.profile = build_preset_profile(meta["stage_preset"], meta["modes"], meta["goal_mode"],
-                                                new_lib["builds"])
+                                                new_lib["builds"], pool_supply=meta.get("pool_supply"))
         else:
             source = self._source_from_cache()
             if source:

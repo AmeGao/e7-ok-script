@@ -6,14 +6,12 @@ from html import escape
 from math import isfinite, sqrt
 from pathlib import Path
 
-from .account_profile import POOLS, SLOT_NAMES, shortage_summary
+from .account_profile import POOLS, SLOT_NAMES, TRIAL_BUDGETS, shortage_summary
 from .gs_engine import _validate_with_roll_level
 from .schema import VALID_SETS
-from .stopping_engine import CONTINUE_CODES, evaluate_roi_decision, keep_equipped
+from .stopping_engine import CONTINUE_CODES, evaluate_roi_decision, keep_equipped, roi_scope_issue
 
 POOL_NAMES = dict(zip(POOLS, ("装备石", "饰品石")))
-TRIAL_BUDGETS = {"starter_pve": (6., 4.), "mid_gvg": (7., 4.5),
-                 "late_pvp": (8., 5.), "endgame_rta": (10., 6.)}
 
 
 def _candidates(snapshot):
@@ -21,9 +19,7 @@ def _candidates(snapshot):
         gear = item["gear"]
         if gear["enhance"] >= 15:
             continue
-        level = gear["level"]
-        valid = (_validate_with_roll_level(gear, level) if level in (85, 88) and
-                 gear["rank"] in ("Epic", "Heroic") and not gear.get("modified") else None)
+        valid = _validate_with_roll_level(gear, gear["level"]) if roi_scope_issue(gear) is None else None
         yield item, valid
 
 

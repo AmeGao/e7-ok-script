@@ -3,9 +3,17 @@
 from html import escape
 import re
 
-from src.account_profile import SLOT_NAMES
-from src.schema import VALID_SETS
+from src.account_profile import POOLS, pool_supply_settings
+from src.roi_report import POOL_NAMES
 from src.stopping_engine import CONTINUE_CODES
+
+
+SUPPLY_LABELS = {"tight": "紧缺", "normal": "正常", "ample": "充裕"}
+
+
+def supply_summary(pool_supply):
+    supply = pool_supply_settings(pool_supply)
+    return " · ".join(f"{POOL_NAMES[pool]}：{SUPPLY_LABELS[supply[pool]]}" for pool in POOLS)
 
 
 def forecast_captions(gear, forecast_stage):
@@ -38,7 +46,7 @@ def advice_copy(gear, evaluation):
     if decision:
         return decision_headline(decision), decision["reason"]
     if evaluation.get("roi_unavailable"):
-        return "保留（本档不投）", evaluation["roi_unavailable"]
+        return "未排期", evaluation["roi_unavailable"]
 
     old_action = evaluation["action"]
     step = re.search(r"\+\d+", old_action)
@@ -64,14 +72,4 @@ def advice_headline_html(headline):
 
 def advice_detail_html(gear, evaluation):
     _, reason = advice_copy(gear, evaluation)
-    parts = [f"<span style='color:%text%;font-size:14px;'>{escape(reason)}</span>"] if reason else []
-    d = evaluation.get("roi_decision")
-    if d:
-        slot = SLOT_NAMES.get(gear.get("gear"), "")
-        scarcity = " · ★孤品" if d["scarce"] else ""
-        set_name = VALID_SETS.get(gear.get("set"), "")
-        route = escape(f"{set_name}·{slot} {d['set_band']}{scarcity}")
-        cost = f" · 预期净耗 {d['exp_cost']:.2f} 份" if d["code"] in CONTINUE_CODES else ""
-        parts.append(f"<span style='color:%text_secondary%;font-size:12px;'>"
-                     f"单位石 ROI {d['roi']:.2f}（池线 {d['lambda']:.2f}）{cost} · {route}</span>")
-    return "<br>".join(parts)
+    return f"<span style='color:%text%;font-size:14px;'>{escape(reason)}</span>" if reason else ""

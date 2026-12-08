@@ -43,9 +43,9 @@ ROLL_BOUNDS = {
     "DefensePercent":           {"minR": 4,   "minP": 4,   "maxR": 8,   "reforge": [1, 3, 4, 5, 7, 8],     "dist": [4, 5, 6, 7, 8]},
     "EffectivenessPercent":     {"minR": 4,   "minP": 4,   "maxR": 8,   "reforge": [1, 3, 4, 5, 7, 8],     "dist": [4, 5, 6, 7, 8]},
     "EffectResistancePercent":  {"minR": 4,   "minP": 4,   "maxR": 8,   "reforge": [1, 3, 4, 5, 7, 8],     "dist": [4, 5, 6, 7, 8]},
-    "Attack":                   {"minR": 33,  "minP": 33,  "maxR": 47,  "reforge": [11, 22, 33, 44, 55, 66], "dist": [35, 39, 43, 46]},
-    "Health":                   {"minR": 157, "minP": 157, "maxR": 202, "reforge": [56, 112, 168, 224, 280, 336], "dist": [165, 178, 190, 200]},
-    "Defense":                  {"minR": 28,  "minP": 28,  "maxR": 35,  "reforge": [9, 18, 27, 36, 45, 54], "dist": [29, 31, 33, 34]},
+    "Attack":                   {"minR": 33,  "minP": 30,  "maxR": 47,  "reforge": [11, 22, 33, 44, 55, 66], "dist": [35, 39, 43, 46]},
+    "Health":                   {"minR": 157, "minP": 147, "maxR": 202, "reforge": [56, 112, 168, 224, 280, 336], "dist": [165, 178, 190, 200]},
+    "Defense":                  {"minR": 28,  "minP": 25,  "maxR": 35,  "reforge": [9, 18, 27, 36, 45, 54], "dist": [29, 31, 33, 34]},
 }
 
 # (Epic min, Heroic min, Epic max, Heroic max) for native Lv88 rolls.

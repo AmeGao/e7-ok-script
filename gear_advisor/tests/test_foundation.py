@@ -18,7 +18,7 @@ from src.gs_engine import _sample_completed_rolls, calc_fribbels_gs, evaluate_ge
 from src.hero_library_sync import FRIBBELS_HERODATA_URL, FRIBBELS_ZH_LOCALE_URL, _RequestBudget, sync_live_hero_library
 from src.inventory import read_fribbels
 from src.schema import validate_built_library, validate_cluster_record
-from src.stopping_engine import evaluate_roi_decision, exact_speed_stopping_dp
+from src.stopping_engine import evaluate_roi_decision, exact_speed_stopping_dp, roi_unavailable_reason
 from src.roi_report import estimated_budgets, export_report
 from src.updater import DataFoundationUpdater
 
@@ -29,6 +29,21 @@ class TestEnhancementPolicy(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.builds = DataFoundationUpdater(ROOT).load_dist()["builds"]
+
+    def test_level_85_heroic_flat_stat_floors_allow_roi(self):
+        profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
+        for stat, minimum in (("Attack", 30), ("Health", 147), ("Defense", 25)):
+            with self.subTest(stat=stat):
+                slot, main, value = ("Weapon", "Attack", 100) if stat == "Health" else ("Helmet", "Health", 540)
+                gear = {"gear": slot, "set": "SpeedSet", "level": 85, "rank": "Heroic", "enhance": 0,
+                        "main": {"type": main, "value": value},
+                        "substats": [{"type": stat, "value": minimum}, {"type": "Speed", "value": 4},
+                                     {"type": "CriticalHitChancePercent", "value": 5}]}
+                self.assertTrue(validate_gear(gear)[0])
+                self.assertIsNotNone(evaluate_roi_decision(gear, profile))
+                gear["substats"][0]["value"] -= 1
+                self.assertIsNone(evaluate_roi_decision(gear, profile))
+                self.assertIn(f"低于下限 {minimum}", roi_unavailable_reason(gear))
 
     @staticmethod
     def piece(slot, set_key, stage, main, values, **extras):

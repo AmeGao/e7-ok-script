@@ -7,16 +7,21 @@ from pathlib import Path
 from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+    QCheckBox, QComboBox, QFormLayout, QHBoxLayout,
     QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QStyle, QStyledItemDelegate, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from src.account_profile import POOLS, SLOT_NAMES, build_profile_from_gear_txt, build_preset_profile, shortage_summary
-from src.roi_report import POOL_NAMES, estimated_budgets, export_report, gear_label
+from src.account_profile import (
+    POOLS, SLOT_NAMES, budgets_for_supply, build_profile_from_gear_txt, build_preset_profile,
+    pool_supply_settings, shortage_summary,
+)
+from src.roi_report import POOL_NAMES, export_report, gear_label
 from src.schema import PLAY_MODES, VALID_SETS
+from src.stopping_engine import CONTINUE_CODES, roi_unavailable_reason
 
-from .advice import decision_badge
+from .advice import SUPPLY_LABELS, decision_badge, supply_summary
+from .home_state import report_counts
 from .ui_kit import SectionHeader, SurfaceCard, text_label
 
 STAGE_LABELS = {
@@ -24,6 +29,8 @@ STAGE_LABELS = {
     "late_pvp": "成熟账号 · PVP", "endgame_rta": "终局 · RTA",
 }
 GOAL_LABELS = {"balanced": "均衡", "breadth": "全员配齐", "ceiling": "主力拔尖"}
+SUPPLY_OPTIONS = {"tight": f"{SUPPLY_LABELS['tight']}（只点极品）",
+                  "normal": SUPPLY_LABELS["normal"], "ample": f"{SUPPLY_LABELS['ample']}（多试胚子）"}
 
 
 class StrategyWorker(QThread):
@@ -186,8 +193,14 @@ class StrategyPage(QWidget):
         self.import_button.clicked.connect(import_gear)
         self.offline_export = QPushButton("离线导出")
         self.offline_export.clicked.connect(export_gear)
+        self.html_button = QPushButton("导出 HTML")
+        self.html_button.setEnabled(False)
+        self.html_button.clicked.connect(self._export_html)
         source_layout.addWidget(self.import_button)
-        source_layout.addWidget(self.offline_export)
+        tools = QHBoxLayout()
+        tools.addWidget(self.offline_export)
+        tools.addWidget(self.html_button)
+        source_layout.addLayout(tools)
         source_layout.addStretch()
         flow.addWidget(archive, 1)
 
@@ -217,39 +230,23 @@ class StrategyPage(QWidget):
         form.addRow("阶段预设", self.stage)
         flow.addWidget(target, 1)
 
-        budget = SurfaceCard(theme, margins=12)
-        budget.body.addWidget(SectionHeader(theme, "预算", size=16))
+        materials = SurfaceCard(theme, margins=12)
+        materials.body.addWidget(SectionHeader(theme, "材料宽裕度", size=16))
         form = QFormLayout()
-        budget.body.addLayout(form)
-        note = QLabel("按满强件数填写（+0 → +15）")
-        note.setWordWrap(True)
-        tooltip = "1 份 = 将一件 Lv85 装备从 +0 强到 +15 的经验。半份填 0.5；两类材料分开计算。"
-        note.setToolTip(tooltip)
-        form.addRow(note)
-        self.budgets = {pool: QDoubleSpinBox() for pool in POOLS}
-        for pool, spin in self.budgets.items():
-            spin.setRange(0, 10000)
-            spin.setDecimals(2)
-            spin.setSingleStep(.25)
-            spin.setKeyboardTracking(False)
-            spin.setToolTip(tooltip)
-            form.addRow(POOL_NAMES[pool], spin)
-        defaults = estimated_budgets(profile)
-        for pool, spin in self.budgets.items():
-            spin.setValue(meta.get("planning_budgets", defaults)[pool])
-            spin.valueChanged.connect(self._target_changed)
-        self.html_button = QPushButton("导出 HTML")
-        self.html_button.setEnabled(False)
-        self.html_button.clicked.connect(self._export_html)
-        self.reset_budget = QPushButton("用阶段预算")
-        self.reset_budget.clicked.connect(self._reset_budgets)
-        tools = QHBoxLayout()
-        tools.addWidget(self.reset_budget)
-        tools.addWidget(self.html_button)
-        budget.body.addLayout(tools)
-        flow.addWidget(budget, 1)
+        materials.body.addLayout(form)
+        supply = pool_supply_settings(meta.get("pool_supply"))
+        self.pool_supply = {pool: QComboBox() for pool in POOLS}
+        for pool, choice in self.pool_supply.items():
+            choice.setAccessibleName(f"{POOL_NAMES[pool]}宽裕度")
+            for key, title in SUPPLY_OPTIONS.items():
+                choice.addItem(title, key)
+            choice.setCurrentIndex(choice.findData(supply[pool]))
+            choice.currentIndexChanged.connect(self._target_changed)
+            form.addRow(POOL_NAMES[pool], choice)
+        materials.body.addStretch()
+        flow.addWidget(materials, 1)
         self.goal.currentIndexChanged.connect(self._target_changed)
-        self.stage.currentIndexChanged.connect(self._stage_changed)
+        self.stage.currentIndexChanged.connect(self._target_changed)
 
         self.shortages = QLabel("优先补位：导入存档后显示")
         self.shortages.setWordWrap(True)
@@ -342,8 +339,8 @@ class StrategyPage(QWidget):
         self.summary.setText(f"已导入 {count}\n" + (f"清单更新于 {updated}" if updated else "清单待更新"))
         self.summary.setToolTip(source)
         modes = "/".join(mode for mode, check in self.modes.items() if check.isChecked()) or "未选玩法"
-        budgets = " / ".join(f"{POOL_NAMES[pool]} {spin.value():g}" for pool, spin in self.budgets.items())
-        self.archive_line.setText(f"{count} · {updated or '清单待更新'} · {modes} · {self.goal.currentText()} · {budgets} 份")
+        supply = supply_summary(self._selected_supply())
+        self.archive_line.setText(f"{count} · {updated or '清单待更新'} · {modes} · {self.goal.currentText()} · {supply}")
         self.archive_line.setToolTip(f"{snapshot['source']}\n{self.archive_line.text()}")
 
     def set_source(self, path, *, replaced=False):
@@ -357,14 +354,8 @@ class StrategyPage(QWidget):
         self.status.setText(message)
         self.status.setVisible(bool(message))
 
-    def _stage_changed(self):
-        self._reset_budgets()
-
-    def _reset_budgets(self):
-        selected = {"meta": {"stage_preset": self.stage.currentData()}}
-        for pool, value in estimated_budgets(selected).items():
-            self.budgets[pool].setValue(value)
-        self._target_changed()
+    def _selected_supply(self):
+        return {pool: choice.currentData() for pool, choice in self.pool_supply.items()}
 
     def _target_changed(self):
         self._update_summary()
@@ -390,12 +381,13 @@ class StrategyPage(QWidget):
             self.show_status("至少勾选一种目标玩法；当前建议保持不变。")
             return
         stage, goal = self.stage.currentData(), self.goal.currentData()
-        budgets = {pool: spin.value() for pool, spin in self.budgets.items()}
+        supply = self._selected_supply()
+        budgets = budgets_for_supply(stage, supply)
         builds = self.get_builds()
         path = self.source
         if path is None:
             try:
-                preset = build_preset_profile(stage, modes, goal, builds)
+                preset = build_preset_profile(stage, modes, goal, builds, pool_supply=supply)
                 preset["meta"]["planning_budgets"] = budgets
                 self._publish(preset)
             except (OSError, ValueError) as error:
@@ -407,7 +399,7 @@ class StrategyPage(QWidget):
 
         def work(progress):
             return build_profile_from_gear_txt(path, builds, modes, goal, progress,
-                                               stage_preset=stage, budgets=budgets)
+                                               stage_preset=stage, budgets=budgets, pool_supply=supply)
 
         self.job = StrategyWorker(work, self)
         self.job.progress.connect(self._show_progress)
@@ -463,9 +455,8 @@ class StrategyPage(QWidget):
             self.reportReady.emit(report)
             self._update_summary()
             self._updated_notice("已更新清单")
-            self.show_status(" · ".join(
-                f"{pool['name']}池线 {pool['pool_line']:.2f} / 下档用量 {pool['next_spend']:g} 份"
-                for pool in report["pools"].values()))
+            equipment, accessories, _ = report_counts(report)
+            self.show_status(f"{supply_summary(profile['meta']['pool_supply'])} · 筛出 {equipment + accessories} 件")
 
     def _updated_notice(self, message):
         self.update_notice.setText(message)
@@ -505,13 +496,20 @@ class StrategyPage(QWidget):
             for row in rows:
                 decision = row["decision"]
                 gear_title = gear_label(row)
-                action, tone = decision_badge(decision)
-                if decision and decision["code"] in ("CONTINUE", "MUST_PUSH", "SPEED_CHECK"):
-                    chance = ("先试一档" if (decision.get("speed") or {}).get("probe_only")
-                              else f"达标 {decision['p_gate']:.0%}")
-                    metric = f"{chance} · 净耗 {decision['exp_cost']:.2f} 份"
+                if not decision:
+                    action, tone, metric = "未排期", "neutral", roi_unavailable_reason(row["gear"])
                 else:
-                    metric = decision["reason"] if decision else "词条不完整或超出模型"
+                    action, tone = decision_badge(decision)
+                    if tone == "speed":
+                        speed = decision["speed"]
+                        metric = ("先试一档 · 没跳速就停" if speed.get("probe_only") else
+                                  f"先试一档 · 冲 {speed['goal_speed']} 速")
+                    elif decision["code"] in CONTINUE_CODES:
+                        metric = f"达标 {decision['p_gate']:.0%}"
+                        if decision["set_band"] in ("极缺", "偏紧", "少量缺口"):
+                            metric += " · 补短板"
+                    else:
+                        metric = decision["reason"]
                 item = QListWidgetItem(f"{gear_title} · {action}\n{metric}")
                 item.setData(Qt.ItemDataRole.UserRole, (gear_title, action, tone, metric))
                 item.setToolTip(item.text())
@@ -532,6 +530,8 @@ class StrategyPage(QWidget):
             self.detail.show_gear(empty="本组没有候选" if self.report else "导入存档后，这里显示装备详情")
             return
         row = self._rows[self.tabs.currentIndex()][index]
+        if row["decision"] is None:
+            row = {**row, "roi_unavailable": roi_unavailable_reason(row["gear"])}
         self.detail.show_gear(row["gear"], row["decision"], row)
 
     def _export_html(self):

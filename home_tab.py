@@ -131,10 +131,10 @@ class OverviewHomeTab(CustomTab):
         cards.setContentsMargins(0, 0, 0, 0)
         cards.setSpacing(10)
         account = SurfaceCard(t)
-        account.body.addWidget(SectionHeader(t, "账号水线与短板", size=16))
-        self.pools = text_label(t, tone="text_secondary", wrap=True)
+        account.body.addWidget(SectionHeader(t, "账号短板", size=16))
+        self.material_supply = text_label(t, tone="text_secondary", wrap=True)
         self.gaps = text_label(t)
-        account.body.addWidget(self.pools)
+        account.body.addWidget(self.material_supply)
         account.body.addWidget(self.gaps)
         account.body.addSpacing(12)
         account.body.addStretch(1)
@@ -262,16 +262,14 @@ class OverviewHomeTab(CustomTab):
                 self._cached_overview = overview_data(root)
             self._apply_overview(*self._cached_overview)
 
-    def _apply_overview(self, meta, pools, gaps, counts):
+    def _apply_overview(self, meta, gaps, counts):
+        from app.advice import supply_summary
+
         stage = STAGES.get(meta.get("stage_preset", AppConfig().account_stage), "阶段预设")
         self._imported = meta.get("source") == "gear_txt"
         self.waterline.setText(f"{stage} · 已校准 {meta['gear_count']:,} 件" if self._imported else f"{stage} · 阶段预设")
-        self.account_entry.setText("查看水线与短板" if self._imported else "导入 gear.txt")
-        if pools:
-            equipment, accessory = pools
-            self.pools.setText(f"装备石池线 {equipment:.2f} · 饰品石 {accessory:.2f}")
-        else:
-            self.pools.setText("导入 Fribbels 存档后显示池线")
+        self.account_entry.setText("查看短板" if self._imported else "导入 gear.txt")
+        self.material_supply.setText(supply_summary(meta.get("pool_supply")))
         if gaps:
             from src.account_profile import SLOT_NAMES
             from src.schema import VALID_SETS

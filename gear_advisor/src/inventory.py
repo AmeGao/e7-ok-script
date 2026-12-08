@@ -10,7 +10,7 @@ from .gs_engine import evaluate_gear
 
 
 # Bump this when the rules or stored gear representation change.
-EVALUATION_VERSION = 2
+EVALUATION_VERSION = 3
 
 
 def scoring_context(library, tier):

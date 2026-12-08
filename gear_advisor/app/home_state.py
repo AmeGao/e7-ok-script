@@ -34,12 +34,12 @@ def overview_data(root, profile=None, report=None):
     data = root / "data"
     if profile is None:
         if not (data / "account_profile.json").is_file():
-            return {}, None, (), None
+            return {}, (), None
         from src.account_profile import AccountProfileManager
         try:
             profile = AccountProfileManager(root).load() or {}
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
-            return {}, None, (), None
+            return {}, (), None
     meta = profile.get("meta", {})
     counts = report_counts(report) if report else None
     if report is None and meta.get("updated_at"):
@@ -47,7 +47,6 @@ def overview_data(root, profile=None, report=None):
         if queue.get("updated_at") == meta["updated_at"]:
             counts = queue.get("counts")
     if not meta:
-        return meta, None, (), None
-    from src.account_profile import POOLS, shortage_summary
-    return (meta, tuple(profile["pool_lambda"][pool] for pool in POOLS),
-            shortage_summary(profile) if meta["source"] == "gear_txt" else (), counts)
+        return meta, (), None
+    from src.account_profile import shortage_summary
+    return meta, shortage_summary(profile) if meta["source"] == "gear_txt" else (), counts

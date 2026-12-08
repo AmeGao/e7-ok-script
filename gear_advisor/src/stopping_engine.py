@@ -334,17 +334,40 @@ def evaluate_stat_stopping(gear, enriched, *, gate, core, category, lambda_, rew
             "min_possible_gs_next": min(possible_lines) * BUCKET if possible_lines else None}
 
 
-def evaluate_roi_decision(gear, profile, *, validated=None):
+def roi_scope_issue(gear):
     level, rank, enhance = gear["level"], gear["rank"], gear["enhance"]
-    if level not in (85, 88) or rank not in ("Epic", "Heroic") or not 0 <= enhance < 15 or gear.get("modified"):
+    if level not in (85, 88):
+        return f"非 85/88 级（当前 {level} 级）"
+    if rank not in ("Epic", "Heroic"):
+        label = {"Rare": "蓝装", "Good": "绿装", "Normal": "白装"}.get(rank, rank)
+        return f"只支持红装和紫装（当前 {label}）"
+    if not 0 <= enhance < 15:
+        return "没有可评估的下一档强化"
+    if gear.get("modified"):
+        return "已打转换石"
+    if gear["set"] not in VALID_SETS:
+        return "套装未识别"
+    return None
+
+
+def roi_unavailable_reason(gear):
+    """Explain a missing decision after this item has been evaluated."""
+    issue = roi_scope_issue(gear)
+    if issue is None:
+        (ok, errors, _), _ = _validate_with_roll_level(gear, gear["level"])
+        issue = "现有词条无法还原强化跳点" if ok else f"词条校验未通过：{errors[0]}"
+    return f"{issue}，不参与 ROI 排期"
+
+
+def evaluate_roi_decision(gear, profile, *, validated=None):
+    if roi_scope_issue(gear) is not None:
         return None
+    level, rank, enhance = gear["level"], gear["rank"], gear["enhance"]
     (ok, _, subs), roll_level = validated if validated is not None else _validate_with_roll_level(gear, level)
     if not ok:
         return None
     stage, category = enhance // 3 * 3, role_for_gear(gear)
     slot, set_key = gear["gear"], gear["set"]
-    if set_key not in VALID_SETS:
-        return None
     set_gap = profile["set_slot_gaps"][f"{set_key}|{slot}"]
     cat_gap = profile["category_slot_gaps"][f"{category}|{slot}"]
     pool = pool_key(gear)

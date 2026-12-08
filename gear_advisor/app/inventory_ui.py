@@ -15,6 +15,7 @@ from src.account_profile import SLOT_NAMES
 from src.gs_engine import STAT_CN
 from src.inventory import appearance_key, build_inventory
 from src.schema import VALID_SETS
+from src.stopping_engine import roi_unavailable_reason
 
 from .advice import advice_copy
 from .strategy_ui import GearDetailPane
@@ -270,7 +271,8 @@ class InventoryPage(QWidget):
                 if headline == "停手":
                     headline = "立刻停手"
             elif key in self._decisions:
-                headline, reason = "保留", "当前装备不适用 ROI 模型"
+                headline, reason = "未排期", roi_unavailable_reason(gear)
+                item = {**item, "roi_unavailable": reason}
             else:
                 headline, reason = "待评估", "在强化清单刷新后查看下档建议"
             cells = (slot_name, set_name, gear["level"], level, evaluation.get("fribbels_gs", 0),
@@ -295,7 +297,7 @@ class InventoryPage(QWidget):
 
 
 class InventoryTable(QAbstractTableModel):
-    headers = ("部位", "套装", "等级", "强化", "GS", "穿戴英雄", "ROI 结论", "下档建议")
+    headers = ("部位", "套装", "等级", "强化", "GS", "穿戴英雄", "本档结论", "下档建议")
 
     def __init__(self, parent):
         super().__init__(parent)
