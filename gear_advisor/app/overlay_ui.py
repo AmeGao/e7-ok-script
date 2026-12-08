@@ -37,7 +37,7 @@ from src.inventory import EVALUATION_VERSION, Inventory, scoring_context
 from src.schema import VALID_SETS
 from src.stopping_engine import evaluate_roi_decision, keep_equipped
 from src.updater import DataFoundationUpdater
-from .advice import advice_copy, advice_detail_html, advice_headline_html, decision_badge
+from .advice import advice_copy, advice_detail_html, advice_headline_html, decision_badge, forecast_captions
 from .build_labels import build_labels
 from .capture import capture_region_with_rect, find_game_window_rect, is_game_window_foreground, qimage_to_png_bytes
 from .config import AppConfig, ConfigManager, display_hotkey
@@ -174,10 +174,15 @@ QComboBox, QSpinBox, QDoubleSpinBox {
 QComboBox:focus, QSpinBox:focus {
     border-color: %accent%;
 }
+QComboBox[inventoryFilter="true"], QLineEdit[inventoryFilter="true"] {
+    min-height: 30px; padding-top: 0; padding-bottom: 0;
+}
 QScrollArea {
     border: none;
     background: transparent;
 }
+QSplitter::handle { background: %window%; }
+QSplitter::handle:hover { background: %surface_alt%; }
 QScrollBar:vertical {
     background: transparent;
     width: 7px;
@@ -485,8 +490,8 @@ class CollapsibleGearCard(QFrame):
         self.body.setVisible(False)
         self.theme.style(self.body, "background: transparent;")
         b_lay = QVBoxLayout(self.body)
-        b_lay.setContentsMargins(15, 2, 15, 15)
-        b_lay.setSpacing(9)
+        b_lay.setContentsMargins(15, 4, 15, 16)
+        b_lay.setSpacing(14)
         b_lay.setAlignment(Qt.AlignmentFlag.AlignTop)
 
         # Subtle divider
@@ -532,11 +537,11 @@ class CollapsibleGearCard(QFrame):
         mc_row.addWidget(tile2, 2)
         self.lbl_roi = QLabel()
         self.lbl_roi.setWordWrap(True)
-        self.theme.style(self.lbl_roi, "padding: 6px 8px; background: transparent;")
+        self.theme.style(self.lbl_roi, "padding: 1px 0; background: transparent;")
         b_lay.addWidget(self.lbl_roi)
         self.lbl_stats = QLabel()
         self.lbl_stats.setWordWrap(True)
-        self.theme.style(self.lbl_stats, "padding: 3px 8px; color: %text_secondary%; font-size: 14px;")
+        self.theme.style(self.lbl_stats, "color: %text_secondary%; font-size: 14px;")
         b_lay.addWidget(self.lbl_stats)
         b_lay.addWidget(self.mc_wrap)
 
@@ -551,10 +556,13 @@ class CollapsibleGearCard(QFrame):
         hero_hdr = QLabel("推荐适用英雄（Top 5 · 悬停看逐条依据）")
         hero_hdr.setWordWrap(True)
         self.theme.style(hero_hdr, "color: %text_secondary%; font-size: 14px; font-weight: 600;")
-        b_lay.addWidget(hero_hdr)
+        heroes = QVBoxLayout()
+        heroes.setSpacing(7)
+        heroes.addWidget(hero_hdr)
         self.hero_list_lay = QVBoxLayout()
         self.hero_list_lay.setSpacing(5)
-        b_lay.addLayout(self.hero_list_lay)
+        heroes.addLayout(self.hero_list_lay)
+        b_lay.addLayout(heroes)
 
         # Nested collapsible Quick-Edit toggle (keeps card super clean!)
         self.btn_edit_toggle = QPushButton("校对词条")
@@ -872,9 +880,9 @@ class CollapsibleGearCard(QFrame):
 
         if mc:
             self.mc_wrap.setVisible(True)
-            enhancement_only = res["forecast_stage"] == "enhance"
-            self.lbl_mc_gs_caption.setText("+15 强化预期中位 GS" if enhancement_only else "重铸预期中位 GS")
-            self.lbl_mc_spd_caption.setText("+15 冲 20+ 速概率" if enhancement_only else "重铸冲 20+ 速概率")
+            gs_caption, speed_caption = forecast_captions(gear, res["forecast_stage"])
+            self.lbl_mc_gs_caption.setText(gs_caption)
+            self.lbl_mc_spd_caption.setText(speed_caption)
             eff_html = f" <span style='color:%text_secondary%;font-size:13px;'>(有效 {mc['median_eff_gs']})</span>" if "median_eff_gs" in mc else ""
             gain = res.get("reforge_gain_gs")
             gain_html = f" <span style='color:%success%;font-size:13px;'>（预计 +{gain:g} GS）</span>" if gain is not None else ""
@@ -998,7 +1006,7 @@ class MainOverlayWindow(QMainWindow):
         if frame_source is None:
             self._load_demo_list()
         else:
-            self._populate_cards([], "在游戏中打开装备详情或强化页，再点「识别单件」。")
+            self._populate_cards([], "")
         self.btn_inventory.setText(f"装备库  {len(self._inventory.items) if self._inventory else 0}")
 
     @property
@@ -1148,7 +1156,7 @@ class MainOverlayWindow(QMainWindow):
         top_bar = QFrame()
         top_bar.setObjectName("topBar")
         nav = QHBoxLayout(top_bar)
-        nav.setContentsMargins(12, 9, 12, 9)
+        nav.setContentsMargins(22, 9, 22, 9)
         nav.setSpacing(6)
 
         self.pages = QStackedWidget()
@@ -1201,7 +1209,7 @@ class MainOverlayWindow(QMainWindow):
             layout.addStretch()
             layout.addWidget(action)
             self.actions.addWidget(area)
-        self.btn_settings = QPushButton("设置")
+        self.btn_settings = QPushButton("热键与流派库")
         self.btn_settings.setProperty("toolbar", True)
         self.btn_settings.setToolTip("评估设置与数据底座更新")
         self.btn_settings.clicked.connect(lambda: self.open_settings_dialog(initial_tab=0))
@@ -1209,14 +1217,14 @@ class MainOverlayWindow(QMainWindow):
         root.addWidget(top_bar)
         heading = QWidget()
         heading_layout = QVBoxLayout(heading)
-        heading_layout.setContentsMargins(14, 14, 14, 0)
+        heading_layout.setContentsMargins(22, 14, 22, 0)
         self.page_header = SectionHeader(self.theme, "", action=self.actions)
         heading_layout.addWidget(self.page_header)
         root.addWidget(heading)
 
         body = QWidget()
         b_lay = QVBoxLayout(body)
-        b_lay.setContentsMargins(14, 13, 14, 12)
+        b_lay.setContentsMargins(22, 13, 22, 12)
         b_lay.setSpacing(9)
 
         self.filter_bar = QWidget()
@@ -1237,10 +1245,17 @@ class MainOverlayWindow(QMainWindow):
         self.filter_bar.hide()
         b_lay.addWidget(self.filter_bar)
 
-        self.status_bar = QLabel("打开装备详情或单件强化页，手动识别当前装备")
+        self.status_bar = QLabel()
         self.status_bar.setWordWrap(True)
-        self.theme.style(self.status_bar, "color: %text_secondary%; font-size: 14px; padding-left: 2px;")
+        self.theme.style(self.status_bar, "color: %text_secondary%; font-size: 14px;")
         b_lay.addWidget(self.status_bar)
+
+        self.empty_capture = QLabel()
+        self.empty_capture.setTextFormat(Qt.TextFormat.PlainText)
+        self.empty_capture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_capture.setWordWrap(True)
+        self.theme.style(self.empty_capture, "color: %text_secondary%; font-size: 14px;")
+        b_lay.addWidget(self.empty_capture, 1)
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -1300,7 +1315,8 @@ class MainOverlayWindow(QMainWindow):
 
     def _update_inventory_buttons(self):
         busy = self._inventory_job is not None
-        for button in (self.strategy_page.offline_export, self.strategy_page.import_button, self.btn_import_gear):
+        for button in (self.strategy_page.offline_export, self.strategy_page.import_button,
+                       self.strategy_page.summary_import, self.btn_import_gear):
             button.setEnabled(not busy)
         count = len(self._inventory.items) if self._inventory else 0
         self.btn_inventory.setText(f"装备库  {count}")
@@ -1367,7 +1383,8 @@ class MainOverlayWindow(QMainWindow):
                 card.re_evaluate()
         total = len(self._inventory.items)
         valid = sum(item["evaluation"]["valid"] for item in self._inventory.items)
-        self.status_bar.setText(f"装备库已评分 {valid} / {total} 件 · {self._inventory.snapshot['hero_count']} 条英雄记录")
+        if self._cards:
+            self._set_capture_status(f"装备库已评分 {valid} / {total} 件 · {self._inventory.snapshot['hero_count']} 条英雄记录")
         if isinstance(job.source, Path):
             self.strategy_page.set_source(job.source, replaced=replaced)
         elif self.strategy_page.job is None:
@@ -1427,13 +1444,7 @@ class MainOverlayWindow(QMainWindow):
         self._cards_are_recognized = recognized
         use_inventory = recognized and (self._inventory is not None or self._inventory_job is not None)
         stretch = self.list_lay.takeAt(self.list_lay.count() - 1)
-        if not gears:
-            text = "打开装备详情或单件强化页，再点「识别单件」。\n整屏背包或批量强化请用「扫装备列表」。"
-            empty = QLabel(text)
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.theme.style(empty, "color: %text_tertiary%; padding: 48px 16px; line-height: 1.7;")
-            self.list_lay.addWidget(empty)
-        else:
+        if gears:
             for idx, g in enumerate(gears, 1):
                 card = CollapsibleGearCard(
                     index=idx,
@@ -1457,7 +1468,17 @@ class MainOverlayWindow(QMainWindow):
         if use_inventory and self._game_scene != DETAIL_SCAN:
             matched = sum(card.inventory_item is not None for card in self._cards)
             status_msg += f" · 装备库匹配 {matched} / {len(gears)}"
-        self.status_bar.setText(status_msg)
+        self._set_capture_status(status_msg)
+
+    def _set_capture_status(self, message):
+        has_cards = bool(self._cards)
+        self.status_bar.setText(message)
+        self.status_bar.setVisible(has_cards and bool(message))
+        self.scroll.setVisible(has_cards)
+        self.empty_capture.setVisible(not has_cards)
+        if not has_cards:
+            self.empty_capture.setText(message or
+                "打开装备详情或单件强化页，再点「识别单件」。\n整屏背包或批量强化请用「扫装备列表」。")
 
     def _on_card_grade_changed(self):
         self._apply_filter_visibility()
@@ -1648,7 +1669,7 @@ class MainOverlayWindow(QMainWindow):
         self._hud.hide_all()
         self._set_capture_buttons_enabled(False)
         if self._frame_source is not None:
-            self.status_bar.setText("正在获取游戏窗口画面…")
+            self._set_capture_status("正在获取游戏窗口画面…")
             self._frame_source.request()
             return
         was_visible = self.isVisible()
@@ -1692,7 +1713,7 @@ class MainOverlayWindow(QMainWindow):
             if detail:
                 self._populate_cards([], "请保持游戏窗口可见，再识别单件装备")
             else:
-                self.status_bar.setText("请打开背包装备栏或批量强化界面再识别")
+                self._set_capture_status("请打开背包装备栏或批量强化界面再识别")
             return
         png, game_rect = frame
         self._run_recognition(png, silent=False, game_rect=game_rect)
@@ -1730,7 +1751,7 @@ class MainOverlayWindow(QMainWindow):
                 self._toast.hide()
                 self._populate_cards([], message)
             else:
-                self.status_bar.setText(message)
+                self._set_capture_status(message)
 
     def recognize_clipboard(self):
         self.pages.setCurrentIndex(0)
@@ -1739,7 +1760,7 @@ class MainOverlayWindow(QMainWindow):
         cb = QGuiApplication.clipboard()
         img = cb.image()
         if img.isNull():
-            self.status_bar.setText("剪贴板没有图片。先复制一张截图，再点「粘贴图片」。")
+            self._set_capture_status("剪贴板没有图片。先复制一张截图，再点「粘贴图片」。")
             return
         self._silent_scan_active = False
         self._tracker.stop_tracking()
@@ -1823,7 +1844,7 @@ class MainOverlayWindow(QMainWindow):
         if self._scan_in_progress():
             return
         if not silent:
-            self.status_bar.setText("正在识别当前装备…" if self._game_scene == DETAIL_SCAN else "正在识别当前画面中的装备…")
+            self._set_capture_status("正在识别当前装备…" if self._game_scene == DETAIL_SCAN else "正在识别当前画面中的装备…")
             self._set_capture_buttons_enabled(False)
         debug_dir = self.root / "data" if self._frame_source is None else None
         self._rec_worker = MultiRecognizeWorker(png_bytes, self.cfg, debug_dir=debug_dir,
@@ -1896,9 +1917,9 @@ class MainOverlayWindow(QMainWindow):
             self._populate_cards([], f"单件识别未完成：{err}")
             self._present_detail_toast({}, {"valid": False, "errors": ["请在单件详情或强化页重新识别。"]})
         elif self._frame_source is not None:
-            self.status_bar.setText(f"识图失败：{err}")
+            self._set_capture_status(f"识图失败：{err}")
         else:
-            self.status_bar.setText("❌ 识图失败")
+            self._set_capture_status("❌ 识图失败")
             QMessageBox.warning(self, "识图失败", err)
 
     def _on_library_updated(self, new_lib: Dict):
@@ -1915,7 +1936,7 @@ class MainOverlayWindow(QMainWindow):
         for c in self._cards:
             c.re_evaluate()
         if self._inventory_job is None:
-            self.status_bar.setText(f"✅ 数据底座已热更新至 v{new_lib.get('version')} 并重算全部列表")
+            self._set_capture_status(f"✅ 数据底座已热更新至 v{new_lib.get('version')} 并重算全部列表")
 
     def open_settings_dialog(self, initial_tab: int = 0):
         if self._frame_source is None:

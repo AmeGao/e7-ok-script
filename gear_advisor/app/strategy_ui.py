@@ -8,7 +8,7 @@ from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
-    QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSplitter,
+    QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QStyle, QStyledItemDelegate, QTabWidget, QVBoxLayout, QWidget,
 )
 
@@ -50,10 +50,11 @@ class StrategyWorker(QThread):
 
 
 class GearDetailPane(QScrollArea):
-    def __init__(self, factory, theme):
+    def __init__(self, factory, theme, *, left_margin=6):
         super().__init__()
         self.factory = factory
         self.theme = theme
+        self.left_margin = left_margin
         self.setWidgetResizable(True)
         self.setMinimumWidth(0)
         self.theme.style(self.viewport(), "background: %window%;")
@@ -66,7 +67,7 @@ class GearDetailPane(QScrollArea):
         body.setObjectName("advisorDetailBody")
         self.theme.style(body, "QWidget#advisorDetailBody { background: %window%; }")
         layout = QVBoxLayout(body)
-        layout.setContentsMargins(6, 0, 4, 0)
+        layout.setContentsMargins(self.left_margin, 0, 4, 0)
         if gear is None:
             label = QLabel(empty)
             label.setWordWrap(True)
@@ -98,6 +99,10 @@ class QueueCardDelegate(QStyledItemDelegate):
         painter.setPen(QColor(colors["accent_text" if selected else "soft_border"]))
         painter.setBrush(QColor(colors["hero_card" if selected or hovered else "card"]))
         painter.drawRoundedRect(rect, 11, 11)
+        if selected:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(colors["accent"]))
+            painter.drawRoundedRect(QRect(rect.left() + 1, rect.top() + 9, 3, rect.height() - 18), 1.5, 1.5)
 
         font = QFont(option.font)
         font.setPixelSize(12)
@@ -141,14 +146,34 @@ class StrategyPage(QWidget):
         self.report = None
         self._pending = False
         self._closing = False
+        self._archive = None
         self._rows = []
         self._debounce = QTimer(self, singleShot=True, interval=300)
         self._debounce.timeout.connect(self.refresh)
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 13, 14, 12)
+        root.setContentsMargins(22, 13, 22, 12)
         root.setSpacing(9)
-        flow = QHBoxLayout()
-        root.addLayout(flow)
+
+        self.compact_archive = SurfaceCard(theme, tone="surface_alt", margins=8)
+        compact = QHBoxLayout()
+        compact.setSpacing(10)
+        self.archive_line = text_label(theme, tone="text_secondary", size=13)
+        self.archive_line.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        compact.addWidget(self.archive_line, 1)
+        self.adjust_button = QPushButton("调整参数 ▾")
+        self.adjust_button.setCheckable(True)
+        self.adjust_button.toggled.connect(self._show_parameters)
+        compact.addWidget(self.adjust_button)
+        self.summary_import = QPushButton("导入 gear.txt")
+        self.summary_import.clicked.connect(import_gear)
+        compact.addWidget(self.summary_import)
+        self.compact_archive.body.addLayout(compact)
+        root.addWidget(self.compact_archive)
+
+        self.parameters = QWidget()
+        flow = QHBoxLayout(self.parameters)
+        flow.setContentsMargins(0, 0, 0, 0)
+        root.addWidget(self.parameters)
 
         archive = SurfaceCard(theme, margins=12)
         source_layout = archive.body
@@ -212,7 +237,7 @@ class StrategyPage(QWidget):
         defaults = estimated_budgets(profile)
         for pool, spin in self.budgets.items():
             spin.setValue(meta.get("planning_budgets", defaults)[pool])
-            spin.valueChanged.connect(self._schedule)
+            spin.valueChanged.connect(self._target_changed)
         self.html_button = QPushButton("导出 HTML")
         self.html_button.setEnabled(False)
         self.html_button.clicked.connect(self._export_html)
@@ -221,7 +246,7 @@ class StrategyPage(QWidget):
         tools = QHBoxLayout()
         tools.addWidget(self.reset_budget)
         tools.addWidget(self.html_button)
-        form.addRow(tools)
+        budget.body.addLayout(tools)
         flow.addWidget(budget, 1)
         self.goal.currentIndexChanged.connect(self._target_changed)
         self.stage.currentIndexChanged.connect(self._stage_changed)
@@ -248,12 +273,26 @@ class StrategyPage(QWidget):
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
-        theme.style(self.status, "color: %text_secondary%; font-size: 13px;")
+        theme.style(self.status, "color: %text_secondary%; font-size: 13px; padding-left: 9px;")
         self.status.hide()
         root.addWidget(self.status)
 
         results = QSplitter(Qt.Orientation.Horizontal)
+        results.setHandleWidth(10)
+        results.setChildrenCollapsible(False)
         self.tabs = QTabWidget()
+        self.tabs.setObjectName("queueTabs")
+        theme.style(self.tabs, """
+            QTabWidget#queueTabs::pane { border: none; top: 3px; }
+            QTabWidget#queueTabs QTabBar::tab {
+                margin: 1px 2px 4px; padding: 6px 7px; border: 1px solid transparent;
+                border-radius: 12px; background: %surface_alt%; color: %text_secondary%;
+            }
+            QTabWidget#queueTabs QTabBar::tab:selected {
+                background: %accent_soft%; color: %accent_text%; border-color: %soft_border%; font-weight: 700;
+            }
+            QTabWidget#queueTabs QTabBar::tab:hover:!selected { color: %text%; background: %control_hover%; }
+        """)
         self.tabs.tabBar().setUsesScrollButtons(False)
         self.tabs.tabBar().setExpanding(True)
         self.lists = []
@@ -267,7 +306,7 @@ class StrategyPage(QWidget):
             self.tabs.addTab(listing, title)
         self.tabs.currentChanged.connect(self._select_first)
         results.addWidget(self.tabs)
-        self.detail = GearDetailPane(detail_factory, theme)
+        self.detail = GearDetailPane(detail_factory, theme, left_margin=12)
         self.detail.show_gear(empty="导入存档后，这里显示强化建议和英雄推荐")
         results.addWidget(self.detail)
         results.setStretchFactor(1, 1)
@@ -276,21 +315,36 @@ class StrategyPage(QWidget):
         self.set_archive(None)
 
     def set_archive(self, inventory):
-        if inventory is None:
-            self.summary.setText("尚未导入 Fribbels 存档")
-        else:
-            snap = inventory.snapshot
-            self.summary.setText(f"已导入 {len(inventory.items)} 件\n{snap['source']}")
-            self.summary.setToolTip(snap.get("source_path", snap["source"]))
+        previously_imported = self._archive is not None
+        self._archive = inventory
+        self.compact_archive.setVisible(inventory is not None)
+        if inventory is None or not previously_imported:
+            self.adjust_button.setChecked(False)
+        self._show_parameters(self.adjust_button.isChecked())
         self._update_summary()
 
+    def _show_parameters(self, expanded):
+        self.parameters.setVisible(expanded or self._archive is None)
+        self.adjust_button.setText("收起参数 ▴" if expanded else "调整参数 ▾")
+
     def _update_summary(self):
-        meta = self.profile["meta"]
-        if not self.report or not self.source or not meta.get("updated_at"):
+        if self._archive is None:
+            self.summary.setText("尚未导入 Fribbels 存档")
+            self.summary.setToolTip("")
             return
-        updated = datetime.fromisoformat(meta["updated_at"]).astimezone().strftime("%m-%d %H:%M")
-        self.summary.setText(f"已导入 {meta['gear_count']} 件\n清单更新于 {updated}")
-        self.summary.setToolTip(str(self.source))
+        snapshot = self._archive.snapshot
+        source = snapshot.get("source_path", snapshot["source"])
+        count = f"{len(self._archive.items):,} 件"
+        meta = self.profile["meta"]
+        updated = None
+        if meta.get("gear_path") and Path(meta["gear_path"]) == Path(source) and meta.get("updated_at"):
+            updated = datetime.fromisoformat(meta["updated_at"]).astimezone().strftime("%m-%d %H:%M")
+        self.summary.setText(f"已导入 {count}\n" + (f"清单更新于 {updated}" if updated else "清单待更新"))
+        self.summary.setToolTip(source)
+        modes = "/".join(mode for mode, check in self.modes.items() if check.isChecked()) or "未选玩法"
+        budgets = " / ".join(f"{POOL_NAMES[pool]} {spin.value():g}" for pool, spin in self.budgets.items())
+        self.archive_line.setText(f"{count} · {updated or '清单待更新'} · {modes} · {self.goal.currentText()} · {budgets} 份")
+        self.archive_line.setToolTip(f"{snapshot['source']}\n{self.archive_line.text()}")
 
     def set_source(self, path, *, replaced=False):
         self.source = Path(path)
@@ -310,9 +364,10 @@ class StrategyPage(QWidget):
         selected = {"meta": {"stage_preset": self.stage.currentData()}}
         for pool, value in estimated_budgets(selected).items():
             self.budgets[pool].setValue(value)
-        self._schedule()
+        self._target_changed()
 
     def _target_changed(self):
+        self._update_summary()
         self._schedule()
 
     def _schedule(self):

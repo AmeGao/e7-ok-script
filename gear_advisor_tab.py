@@ -148,7 +148,7 @@ class GearAdvisorTab(CustomTab):
         self._startup_error = None
         self._initial_hud = False
         self._preferences = None
-        self.vBoxLayout.setContentsMargins(12, 6, 12, 10)
+        self.vBoxLayout.setContentsMargins(0, 0, 0, 0)
         self.vBoxLayout.setSpacing(0)
         QTimer.singleShot(0, self._ensure_hotkeys)
         QApplication.instance().aboutToQuit.connect(self.dispose)

@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import runpy
 import sys
 import tempfile
 import unittest
@@ -22,9 +24,12 @@ BUNDLE = Path(config["gear_advisor_root"])
 if str(BUNDLE) not in sys.path:
     sys.path.append(str(BUNDLE))
 
+from app.advice import forecast_captions
+from app.config import AppConfig
 from app.home_state import overview_data, save_queue_summary
 from app.hud_overlay import SingleGearToastOverlay, single_gear_toast_copy
 from app.overlay_ui import MODERN_QSS, MainOverlayWindow
+from app.settings_dialog import SettingsDialog
 from app.strategy_ui import StrategyPage
 from app.theme import AdvisorTheme, SEMANTIC_TONES
 from src.account_profile import AccountProfileManager, POOLS, build_preset_profile
@@ -107,6 +112,7 @@ class ClientShellTest(unittest.TestCase):
                     self.assertIn("2,629", home.waterline.text())
                     self.assertIn("速度套 · 头盔", home.gaps.text())
                     self.assertIn("待核查 4 件", home.queue_note.text())
+                    self.assertGreaterEqual(home.queue_note.height(), home.queue_note.sizeHint().height())
                     clickable = [card for card in home.findChildren(SurfaceCard) if card.open_on_click]
                     self.assertEqual(len(clickable), 2)
                     self.assertTrue(all(card.cursor().shape() == Qt.CursorShape.PointingHandCursor for card in clickable))
@@ -116,9 +122,9 @@ class ClientShellTest(unittest.TestCase):
                     tile.click()
                     host.show_task.assert_called_once_with(task)
                     with patch.object(advisor, "open_view") as open_view:
-                        home.queue_button.click()
+                        home.inventory_button.click()
                         self.assertIs(host.pages.currentWidget(), advisor)
-                        open_view.assert_called_once_with(1, None)
+                        open_view.assert_called_once_with(2, None)
                     host.switch_to(home)
                     home.toast_switch.click()
                     self.assertFalse(advisor.preferences().single_gear_toast)
@@ -148,6 +154,54 @@ class ClientShellTest(unittest.TestCase):
             host_theme.changed.emit()
             refresh.assert_called_once_with(home.theme)
 
+    def test_local_gui_disables_automatic_shortcuts_before_start(self):
+        from ok.util.GlobalConfig import CREATE_DESKTOP_SHORTCUT, CREATE_START_MENU_SHORTCUT
+        from ok.util.shortcut import create_app_shortcut
+
+        options = {CREATE_DESKTOP_SHORTCUT: True, CREATE_START_MENU_SHORTCUT: True}
+        launcher = BUNDLE.parent / "start_gui.py"
+        with patch.dict(os.environ), patch("ok.OK") as runtime_factory:
+            os.environ.pop("OK_DISABLE_PYAPPIFY", None)
+            runtime = runtime_factory.return_value
+            runtime.global_config.get_config.return_value = options
+            runtime.start.side_effect = lambda: create_app_shortcut(options)
+            with patch("ok.util.shortcut.threading.Thread") as shortcut_thread:
+                runpy.run_path(str(launcher), run_name="__main__")
+                runtime.start.assert_called_once()
+                shortcut_thread.assert_not_called()
+            self.assertEqual(os.environ["OK_DISABLE_PYAPPIFY"], "1")
+        self.assertEqual(options, {CREATE_DESKTOP_SHORTCUT: False, CREATE_START_MENU_SHORTCUT: False})
+
+    def test_forecast_copy_distinguishes_enhance_and_reforge(self):
+        self.assertEqual(forecast_captions({"enhance": 12}, "reforge"),
+                         ("+15 并重铸预期中位 GS", "+15 并重铸冲 20+ 速概率"))
+        self.assertEqual(forecast_captions({"enhance": 15}, "reforge"),
+                         ("重铸预期中位 GS", "重铸冲 20+ 速概率"))
+        self.assertEqual(forecast_captions({"enhance": 12}, "enhance"),
+                         ("+15 强化预期中位 GS", "+15 冲 20+ 速概率"))
+
+    def test_settings_hotkeys_round_trip_and_rollback_needs_selection(self):
+        updater = Mock()
+        updater.load_dist.return_value = {}
+        updater.get_cache_summary.return_value = {"cached_heroes": 0, "custom_builds": 0}
+        updater.list_custom_builds.return_value = []
+        updater.list_backups.return_value = ["snapshot_example"]
+        updater.root = BUNDLE
+        dialog = SettingsDialog(AppConfig(), updater, embedded=True)
+        self.addCleanup(dialog.deleteLater)
+        self.assertEqual([box.text() for box in (dialog.hotkey, dialog.hud_hotkey, dialog.detail_hotkey)],
+                         ["F8", "F7", "F10"])
+        dialog.hotkey.setText("Ctrl + F8")
+        dialog.hud_hotkey.setText("<f7>")
+        cfg = dialog.to_config()
+        self.assertEqual((cfg.capture_hotkey, cfg.hud_toggle_hotkey, cfg.detail_hotkey),
+                         ("<ctrl>+<f8>", "<f7>", "<f10>"))
+        self.assertFalse(dialog.rollback_button.isEnabled())
+        dialog.backup_list.setCurrentRow(0)
+        self.assertTrue(dialog.rollback_button.isEnabled())
+        dialog.backup_list.clearSelection()
+        self.assertFalse(dialog.rollback_button.isEnabled())
+
     def test_startup_rescoring_keeps_queue_until_new_report_or_reimport(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -173,11 +227,31 @@ class ClientShellTest(unittest.TestCase):
                  patch.object(StrategyPage, "refresh", autospec=True):
                 panel = MainOverlayWindow(root, frame_source=OkGearCapture(None))
                 try:
+                    self.assertTrue(panel.status_bar.isHidden())
+                    self.assertFalse(panel.empty_capture.isHidden())
+                    panel._set_capture_status("游戏未连接")
+                    self.assertTrue(panel.status_bar.isHidden())
+                    self.assertEqual(panel.empty_capture.text(), "游戏未连接")
                     panel._ensure_planning()
+                    self.assertFalse(panel.strategy_page.parameters.isHidden())
+                    self.assertTrue(panel.strategy_page.compact_archive.isHidden())
                     self.assertIsNotNone(panel._inventory_job)
                     self.assertTrue(panel._inventory_job.wait(5000))
                     self.app.processEvents()
                     self.assertEqual(panel.strategy_page.source, source)
+                    self.assertTrue(panel.strategy_page.parameters.isHidden())
+                    self.assertFalse(panel.strategy_page.compact_archive.isHidden())
+                    self.assertRegex(panel.strategy_page.archive_line.text(), r"^1 件 · \d{2}-\d{2} \d{2}:\d{2}")
+                    panel.strategy_page.adjust_button.click()
+                    self.assertFalse(panel.strategy_page.parameters.isHidden())
+                    panel.strategy_page.adjust_button.click()
+                    self.assertTrue(panel.strategy_page.parameters.isHidden())
+                    self.assertEqual(panel.inventory_page.table.currentIndex().row(), 0)
+                    self.assertEqual(len(panel.inventory_page.detail.widget().layout().itemAt(0).widget().last_gear["substats"]), 4)
+                    panel.inventory_page.keyword.setText("不存在的套装")
+                    self.assertFalse(panel.inventory_page.table.currentIndex().isValid())
+                    panel.inventory_page.keyword.clear()
+                    self.assertEqual(panel.inventory_page.table.currentIndex().row(), 0)
                     self.assertIsNone(panel.current_report)
                     self.assertEqual(cache.read_bytes(), previous)
                     self.assertEqual(overview_data(root, panel.profile, panel.current_report)[-1], [1, 0, 0])

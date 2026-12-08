@@ -23,6 +23,13 @@ def display_hotkey(hotkey: str) -> str:
     return "+".join(part.strip().title() for part in hotkey.replace("<", "").replace(">", "").split("+"))
 
 
+def hotkey_from_display(text: str, default: str) -> str:
+    # pynput uses literal single characters and bracketed named keys.
+    parts = default_if_alt(text, default).lower().split("+")
+    return "+".join(part if len(part) <= 1 or part.startswith("<") else f"<{part}>"
+                    for part in (value.strip() for value in parts))
+
+
 @dataclass
 class AppConfig:
     # Global hotkeys

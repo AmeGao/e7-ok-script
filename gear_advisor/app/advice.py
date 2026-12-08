@@ -8,6 +8,13 @@ from src.schema import VALID_SETS
 from src.stopping_engine import CONTINUE_CODES
 
 
+def forecast_captions(gear, forecast_stage):
+    if forecast_stage == "reforge":
+        prefix = "+15 并重铸" if gear["enhance"] < 15 else "重铸"
+        return f"{prefix}预期中位 GS", f"{prefix}冲 20+ 速概率"
+    return "+15 强化预期中位 GS", "+15 冲 20+ 速概率"
+
+
 def decision_headline(decision):
     return {"停手": "立刻停手（可考虑分解）", "锁定": "停手 · 锁等重置石",
             "保留": "保留（本档不投）"}.get(decision["headline"], decision["headline"])

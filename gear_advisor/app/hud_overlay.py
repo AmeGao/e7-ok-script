@@ -18,7 +18,7 @@ from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabe
 from src.schema import VALID_SETS
 from .build_labels import build_labels
 from .config import DETAIL_HOTKEY, display_hotkey
-from .advice import advice_copy, advice_detail_html, advice_headline_html, decision_badge
+from .advice import advice_copy, advice_detail_html, advice_headline_html, decision_badge, forecast_captions
 from .theme import AdvisorTheme
 from .ui_kit import StatusBadge, text_label
 
@@ -258,7 +258,7 @@ class GameCardHoverPopup(QFrame):
             border_hex, bg_hex, fg_hex = GRADE_HUD_COLORS.get(grade, GRADE_HUD_COLORS["D"])
             mc = res.get("monte_carlo")
             if mc:
-                gs_caption = "+15 强化预期" if res.get("forecast_stage") == "enhance" else "重铸预期"
+                gs_caption, speed_caption = forecast_captions(gear, res["forecast_stage"])
                 eff_s = f" · 有效 {mc['median_eff_gs']}" if "median_eff_gs" in mc else ""
                 gain = res.get("reforge_gain_gs")
                 gain_s = f" · 预计 +{gain:g} GS" if gain is not None else ""
@@ -266,7 +266,7 @@ class GameCardHoverPopup(QFrame):
                     f"<table width='100%' cellspacing='4' cellpadding='6' style='margin-top:7px;font-size:12px;font-family:Consolas,monospace;'><tr>"
                     f"<td style='background:#0b0e14;border-radius:6px;'><span style='color:#64748b;font-size:11px;'>{gs_caption}</span><br>"
                     f"<b style='font-size:15px;color:#f8fafc;'>{mc['median_gs']} GS</b> <span style='color:#94a3b8;'>[{mc['p25_gs']}-{mc['p75_gs']}{eff_s}]{gain_s}</span></td>"
-                    f"<td style='background:#0b0e14;border-radius:6px;' width='34%'><span style='color:#64748b;font-size:11px;'>冲20+速</span><br>"
+                    f"<td style='background:#0b0e14;border-radius:6px;' width='40%'><span style='color:#64748b;font-size:11px;'>{speed_caption}</span><br>"
                     f"<b style='font-size:15px;color:#fcd34d;'>{mc['prob_spd_20']}%</b></td>"
                     f"</tr></table>"
                 )

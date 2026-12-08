@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
 
 from src.schema import SET2_KEYS, SET4_KEYS, VALID_SETS
 from src.updater import DataFoundationUpdater
-from .config import AppConfig, CAPTURE_HOTKEY, DETAIL_HOTKEY, HUD_TOGGLE_HOTKEY, default_if_alt
+from .config import AppConfig, CAPTURE_HOTKEY, DETAIL_HOTKEY, HUD_TOGGLE_HOTKEY, display_hotkey, hotkey_from_display
 from .theme import AdvisorTheme
 from .ui_kit import SectionHeader, SurfaceCard
 from .updater_dialog import UpdateWorker
@@ -57,8 +57,7 @@ QPushButton { background: %separator%; border: 1px solid %border_strong%; border
 QPushButton:hover { background: %control_hover%; border-color: %accent_text%; }
 QPushButton#accentBtn { background: %accent%; border: none; color: %on_accent%; font-weight: 600; }
 QPushButton#accentBtn:hover { background: %accent_hover%; }
-QPushButton#successBtn { background: %success_fill%; border: 1px solid %success_fill%; color: %on_accent%; font-weight: 600; }
-QPushButton#successBtn:hover { background: %success_fill%; }
+QPushButton#accentBtn:disabled { background: %separator%; color: %text_tertiary%; }
 QProgressBar { border: 1px solid %border%; border-radius: 6px; background: %window%; text-align: center; min-height: 22px; color: %text%; font-size: 14px; }
 QProgressBar::chunk { background: %accent%; border-radius: 5px; }
 QListWidget, QPlainTextEdit { background: %window%; border: 1px solid %border%; border-radius: 8px; color: %text%; padding: 4px; }
@@ -135,9 +134,9 @@ class SettingsDialog(QDialog):
         form2 = QFormLayout()
         g2.body.addLayout(form2)
         form2.setSpacing(10)
-        self.hotkey = QLineEdit(self.cfg.capture_hotkey)
-        self.hud_hotkey = QLineEdit(self.cfg.hud_toggle_hotkey)
-        self.detail_hotkey = QLineEdit(self.cfg.detail_hotkey)
+        self.hotkey = QLineEdit(display_hotkey(self.cfg.capture_hotkey))
+        self.hud_hotkey = QLineEdit(display_hotkey(self.cfg.hud_toggle_hotkey))
+        self.detail_hotkey = QLineEdit(display_hotkey(self.cfg.detail_hotkey))
         self.tier = QComboBox()
         self.tier.addItem("过渡期（宽松）", "relaxed")
         self.tier.addItem("GVG / RTA 中后期（推荐）", "standard")
@@ -155,15 +154,19 @@ class SettingsDialog(QDialog):
         form2.addRow("蒙层显隐快捷键:", self.hud_hotkey)
         form2.addRow("悬停唤起详情快捷键:", self.detail_hotkey)
         form2.addRow("评级严格档位:", self.tier)
+        checks = QVBoxLayout()
+        checks.setContentsMargins(0, 10, 0, 0)
+        checks.setSpacing(8)
         if not self.embedded:
-            form2.addRow("", self.always_on_top)
-        form2.addRow("", self.auto_follow)
+            checks.addWidget(self.always_on_top)
+        checks.addWidget(self.auto_follow)
         self.toast_enabled = QCheckBox("单件识别后显示强化页决策浮条")
         self.toast_enabled.setChecked(self.cfg.single_gear_toast)
-        form2.addRow("", self.toast_enabled)
+        checks.addWidget(self.toast_enabled)
         self.use_roi_engine = QCheckBox("实时评估采用账号强化策略")
         self.use_roi_engine.setChecked(self.cfg.use_roi_engine)
-        form2.addRow("", self.use_roi_engine)
+        checks.addWidget(self.use_roi_engine)
+        form2.addRow("", checks)
         lay.addWidget(g2)
 
         note = QLabel("快捷键请避开 Alt。设置保存在本地，保存后立即生效。")
@@ -221,6 +224,7 @@ class SettingsDialog(QDialog):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         g1_lay.addWidget(self.progress_bar)
+        g1_lay.addSpacing(6)
         self.sync_status = QLabel("就绪")
         self.sync_status.setWordWrap(True)
         self.theme.style(self.sync_status, "color: %text_secondary%; font-size: 14px;")
@@ -255,6 +259,7 @@ class SettingsDialog(QDialog):
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setPlaceholderText("同步、导入和编译的日志会显示在这里。")
         self.theme.style(self.log_view, "font-family: Consolas, monospace; font-size: 14px;")
         lay.addWidget(self.log_view, 1)
         return w
@@ -272,6 +277,9 @@ class SettingsDialog(QDialog):
         form_box = SurfaceCard(self.theme)
         form_box.body.addWidget(SectionHeader(self.theme, "新增 / 覆盖自定义流派", size=16))
         grid = QGridLayout()
+        grid.setColumnMinimumWidth(2, 18)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(4, 1)
         form_box.body.addLayout(grid)
         self.c_name = QLineEdit()
         self.c_name.setPlaceholderText("英雄中文名，如 暗肯")
@@ -286,12 +294,12 @@ class SettingsDialog(QDialog):
 
         grid.addWidget(QLabel("英雄名:"), 0, 0)
         grid.addWidget(self.c_name, 0, 1)
-        grid.addWidget(QLabel("英文 ID:"), 0, 2)
-        grid.addWidget(self.c_id, 0, 3)
+        grid.addWidget(QLabel("英文 ID:"), 0, 3)
+        grid.addWidget(self.c_id, 0, 4)
         grid.addWidget(QLabel("主 4 件套:"), 1, 0)
         grid.addWidget(self.c_set4, 1, 1)
-        grid.addWidget(QLabel("主 2 件套:"), 1, 2)
-        grid.addWidget(self.c_set2, 1, 3)
+        grid.addWidget(QLabel("主 2 件套:"), 1, 3)
+        grid.addWidget(self.c_set2, 1, 4)
 
         self.c_stats = {}
         defaults = [
@@ -302,7 +310,7 @@ class SettingsDialog(QDialog):
         ]
         for idx, (k, lbl, dval, mx) in enumerate(defaults):
             r = 2 + idx // 2
-            c = (idx % 2) * 2
+            c = (idx % 2) * 3
             sp = QSpinBox()
             sp.setRange(0, mx)
             sp.setValue(dval)
@@ -311,9 +319,9 @@ class SettingsDialog(QDialog):
             grid.addWidget(sp, r, c + 1)
 
         btn_add = QPushButton("保存并立即编译入库")
-        btn_add.setObjectName("successBtn")
+        btn_add.setObjectName("accentBtn")
         btn_add.clicked.connect(self._on_add_custom)
-        grid.addWidget(btn_add, 6, 0, 1, 4)
+        grid.addWidget(btn_add, 6, 0, 1, 5)
         lay.addWidget(form_box)
 
         self.custom_list = QListWidget()
@@ -331,12 +339,15 @@ class SettingsDialog(QDialog):
         self.backup_list = QListWidget()
         lay.addWidget(self.backup_list, 1)
         row = QHBoxLayout()
-        btn_rb = QPushButton("回滚到选中备份")
-        btn_rb.setObjectName("accentBtn")
-        btn_rb.clicked.connect(self._on_rollback)
+        self.rollback_button = QPushButton("回滚到选中备份")
+        self.rollback_button.setObjectName("accentBtn")
+        self.rollback_button.setEnabled(False)
+        self.rollback_button.clicked.connect(self._on_rollback)
+        self.backup_list.itemSelectionChanged.connect(
+            lambda: self.rollback_button.setEnabled(bool(self.backup_list.selectedItems())))
         btn_refresh = QPushButton("刷新列表")
         btn_refresh.clicked.connect(self._refresh_db_status)
-        row.addWidget(btn_rb)
+        row.addWidget(self.rollback_button)
         row.addWidget(btn_refresh)
         row.addStretch()
         lay.addLayout(row)
@@ -547,12 +558,11 @@ class SettingsDialog(QDialog):
             self.libraryUpdated.emit(lib)
 
     def _on_rollback(self):
-        item = self.backup_list.currentItem()
-        if not item:
-            QMessageBox.warning(self, "未选择", "请先选中一个历史备份")
+        selected = self.backup_list.selectedItems()
+        if not selected:
             return
         try:
-            name = item.text().strip()
+            name = selected[0].text().strip()
             lib = self.updater.rollback(name)
             self._refresh_db_status()
             self.libraryUpdated.emit(lib)
@@ -562,9 +572,9 @@ class SettingsDialog(QDialog):
             QMessageBox.critical(self, "回滚失败", str(e))
 
     def to_config(self) -> AppConfig:
-        self.cfg.capture_hotkey = default_if_alt(self.hotkey.text(), CAPTURE_HOTKEY)
-        self.cfg.hud_toggle_hotkey = default_if_alt(self.hud_hotkey.text(), HUD_TOGGLE_HOTKEY)
-        self.cfg.detail_hotkey = default_if_alt(self.detail_hotkey.text(), DETAIL_HOTKEY)
+        self.cfg.capture_hotkey = hotkey_from_display(self.hotkey.text(), CAPTURE_HOTKEY)
+        self.cfg.hud_toggle_hotkey = hotkey_from_display(self.hud_hotkey.text(), HUD_TOGGLE_HOTKEY)
+        self.cfg.detail_hotkey = hotkey_from_display(self.detail_hotkey.text(), DETAIL_HOTKEY)
         self.cfg.rating_tier = self.tier.currentData()
         self.cfg.always_on_top = self.always_on_top.isChecked()
         self.cfg.auto_follow_scroll = self.auto_follow.isChecked()

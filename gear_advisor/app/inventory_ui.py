@@ -16,7 +16,7 @@ from src.gs_engine import STAT_CN
 from src.inventory import appearance_key, build_inventory
 from src.schema import VALID_SETS
 
-from .advice import advice_copy, decision_headline
+from .advice import advice_copy
 from .strategy_ui import GearDetailPane
 
 
@@ -162,7 +162,7 @@ class InventoryPage(QWidget):
         self.report = None
         self._decisions = {}
         root = QVBoxLayout(self)
-        root.setContentsMargins(14, 13, 14, 12)
+        root.setContentsMargins(22, 13, 22, 12)
         root.setSpacing(9)
         filters = QHBoxLayout()
         self.slot = QComboBox()
@@ -174,11 +174,15 @@ class InventoryPage(QWidget):
             (self.stage, "全部强化阶段", ((0, "+0 胚子"), (1, "+1～+14 半成品"), (2, "+15 成品"))),
         ):
             control.addItem(title)
+            control.setProperty("inventoryFilter", True)
+            control.setMinimumHeight(32)
             for key, label in options:
                 control.addItem(label, key)
             control.currentIndexChanged.connect(self._filter)
             filters.addWidget(control)
         self.keyword = QLineEdit(placeholderText="搜索套装、词条或穿戴英雄")
+        self.keyword.setProperty("inventoryFilter", True)
+        self.keyword.setMinimumHeight(32)
         self.keyword.textChanged.connect(self._filter)
         filters.addWidget(self.keyword, 1)
         root.addLayout(filters)
@@ -189,6 +193,8 @@ class InventoryPage(QWidget):
         theme.style(self.info, "color: %text_secondary%; font-size: 13px;")
         root.addWidget(self.info)
         splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.setHandleWidth(10)
+        splitter.setChildrenCollapsible(False)
         self.table = QTableView()
         self.model = InventoryTable(self)
         self.table.setModel(self.model)
@@ -197,8 +203,12 @@ class InventoryPage(QWidget):
         self.table.setSortingEnabled(True)
         self.table.sortByColumn(4, Qt.SortOrder.DescendingOrder)
         self.table.setAlternatingRowColors(True)
-        self.table.verticalHeader().hide()
+        vertical = self.table.verticalHeader()
+        vertical.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        vertical.setDefaultSectionSize(34)
+        vertical.hide()
         header = self.table.horizontalHeader()
+        header.setFixedHeight(34)
         header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
         self.table.selectionModel().currentRowChanged.connect(self._select)
@@ -207,6 +217,7 @@ class InventoryPage(QWidget):
         splitter.addWidget(self.detail)
         splitter.setSizes([330, 340])
         root.addWidget(splitter, 1)
+        self.model.modelReset.connect(self._select_first)
         self._filter()
 
     @staticmethod
@@ -250,13 +261,16 @@ class InventoryPage(QWidget):
             key = self._key(item) if self.report else None
             decision = self._decisions.get(key)
             if decision:
-                headline, reason = decision_headline(decision), decision["reason"]
+                headline = {"停手": "立刻停手"}.get(decision["headline"], decision["headline"])
+                reason = decision["reason"]
             elif not evaluation["valid"]:
                 headline, reason = "校对词条", "存档词条不符合当前模型"
             elif level >= 15:
                 headline, reason = advice_copy(gear, evaluation)
+                if headline == "停手":
+                    headline = "立刻停手"
             elif key in self._decisions:
-                headline, reason = "保留（本档不投）", "当前装备不适用 ROI 模型"
+                headline, reason = "保留", "当前装备不适用 ROI 模型"
             else:
                 headline, reason = "待评估", "在强化清单刷新后查看下档建议"
             cells = (slot_name, set_name, gear["level"], level, evaluation.get("fribbels_gs", 0),
@@ -267,7 +281,12 @@ class InventoryPage(QWidget):
             self.info.setText("尚无装备。可导入 Fribbels 存档查看并筛选。")
         else:
             self.info.setText(f"显示 {len(rows)} / {len(source)} 件 · {self.inventory.snapshot['source']}")
-        self.detail.show_gear(empty="选择一行查看装备详情" if rows else "当前筛选没有装备")
+
+    def _select_first(self):
+        if self.model.rowCount():
+            self.table.setCurrentIndex(self.model.index(0, 0))
+        else:
+            self.detail.show_gear(empty="当前筛选没有装备")
 
     def _select(self, current, previous):
         if current.isValid():

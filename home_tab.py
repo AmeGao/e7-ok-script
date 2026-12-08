@@ -27,10 +27,10 @@ TASKS = (
 )
 
 STAGES = {"starter_pve": "开荒", "mid_gvg": "发展期", "late_pvp": "成熟账号", "endgame_rta": "终局"}
-PRIMARY = ("background: %accent%; color: %on_accent%; border: none; border-radius: 16px;"
-           " padding: 8px 17px; font-size: 14px; font-weight: 650;")
+PRIMARY = ("background: %accent%; color: %on_accent%; border: none; border-radius: 12px;"
+           " padding: 7px 13px; font-size: 14px; font-weight: 650;")
 SECONDARY = ("QPushButton { background: %card%; color: %text%; border: 1px solid %soft_border%; "
-             "border-radius: 14px; padding: 6px 13px; font-size: 13px; }"
+             "border-radius: 12px; padding: 6px 13px; font-size: 13px; }"
              "QPushButton:hover, QPushButton:focus { background: %hero_card%; border-color: %accent_text%; }")
 
 
@@ -39,18 +39,18 @@ class TaskTile(QPushButton):
         super().__init__()
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAccessibleName(f"打开任务：{name}")
-        self.setMinimumHeight(89)
+        self.setMinimumHeight(96)
         theme.style(self, "TaskTile { background: %card%; border: 1px solid %soft_border%; border-radius: 14px; }"
                           " TaskTile:hover { background: %hero_card%; border-color: %accent_text%; }"
                           " TaskTile:focus { border-color: %accent_text%; }")
         content = QWidget(self)
         content.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         root = QVBoxLayout(self)
-        root.setContentsMargins(13, 10, 13, 10)
+        root.setContentsMargins(16, 12, 16, 12)
         root.addWidget(content)
         lay = QVBoxLayout(content)
         lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(3)
+        lay.setSpacing(5)
         row = QHBoxLayout()
         row.addWidget(text_label(theme, category, tone="text_secondary", size=12), 1)
         self.status = StatusBadge(theme, "未运行")
@@ -97,40 +97,49 @@ class OverviewHomeTab(CustomTab):
         self.vBoxLayout.setContentsMargins(22, 17, 22, 22)
         self.vBoxLayout.setSpacing(13)
         hero = SurfaceCard(t, tone="hero_card")
+        hero.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
         hero.body.addWidget(SectionHeader(t, "第七史诗", "查看强化进度，或前往已配置的战斗。"))
         row = QHBoxLayout()
         row.setSpacing(12)
         left = QVBoxLayout()
+        left.setSpacing(6)
         self.connection = StatusBadge(t, "未连接游戏")
         self.waterline = text_label(t, "阶段预设 · 导入装备后校准", tone="text_secondary", wrap=True)
         left.addWidget(self.connection, 0, Qt.AlignmentFlag.AlignLeft)
         left.addWidget(self.waterline)
+        left.addStretch(1)
         row.addLayout(left, 1)
         actions = QVBoxLayout()
         self.capture_button = QPushButton("识别当前装备 (F8)")
         t.style(self.capture_button, f"QPushButton {{ {PRIMARY} }} QPushButton:hover {{ background: %accent_hover%; }}")
         self.capture_button.clicked.connect(lambda: self._open_advisor(0, "capture"))
         actions.addWidget(self.capture_button)
-        self.queue_button = QPushButton("打开强化清单")
-        t.style(self.queue_button, SECONDARY)
-        self.queue_button.clicked.connect(lambda: self._open_advisor(1))
-        actions.addWidget(self.queue_button)
+        self.inventory_button = QPushButton("浏览装备库")
+        t.style(self.inventory_button, SECONDARY)
+        self.inventory_button.clicked.connect(lambda: self._open_advisor(2))
+        actions.addWidget(self.inventory_button)
+        for button in (self.capture_button, self.inventory_button):
+            button.setMinimumWidth(168)
+            button.setMinimumHeight(34)
         row.addLayout(actions)
         hero.body.addLayout(row)
         self.add_widget(hero)
 
-        overview = QWidget()
-        overview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Maximum)
+        overview = self.overview_cards = QWidget()
+        overview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         cards = QHBoxLayout(overview)
         cards.setContentsMargins(0, 0, 0, 0)
         cards.setSpacing(10)
         account = SurfaceCard(t)
         account.body.addWidget(SectionHeader(t, "账号水线与短板", size=16))
         self.pools = text_label(t, tone="text_secondary", wrap=True)
-        self.gaps = text_label(t, wrap=True)
+        self.gaps = text_label(t)
         account.body.addWidget(self.pools)
-        account.body.addWidget(self.gaps, 1)
+        account.body.addWidget(self.gaps)
+        account.body.addSpacing(12)
+        account.body.addStretch(1)
         self.account_entry = QPushButton("导入 gear.txt")
+        self.account_entry.setFixedHeight(32)
         t.style(self.account_entry, SECONDARY)
         self.account_entry.clicked.connect(self._open_account)
         account.open_on_click = True
@@ -141,10 +150,13 @@ class OverviewHomeTab(CustomTab):
         queue = SurfaceCard(t)
         queue.body.addWidget(SectionHeader(t, "今日待强清单", size=16))
         self.queue_count = text_label(t, "—", size=24, weight=700)
-        self.queue_note = text_label(t, "生成清单后显示", tone="text_secondary", wrap=True)
+        self.queue_note = text_label(t, "生成清单后显示", tone="text_secondary")
         queue.body.addWidget(self.queue_count)
-        queue.body.addWidget(self.queue_note, 1)
+        queue.body.addWidget(self.queue_note)
+        queue.body.addSpacing(12)
+        queue.body.addStretch(1)
         go = QPushButton("查看待强化")
+        go.setFixedHeight(32)
         t.style(go, SECONDARY)
         go.clicked.connect(lambda: self._open_advisor(1))
         queue.open_on_click = True
@@ -165,10 +177,14 @@ class OverviewHomeTab(CustomTab):
         self.hud_switch.toggled.connect(lambda enabled: self._set_assist("hud", enabled))
         self.toast_switch.toggled.connect(lambda enabled: self._set_assist("toast", enabled))
         self.shortcuts = text_label(t, tone="text_secondary", size=12, wrap=True)
-        assist.body.addWidget(self.shortcuts, 1)
+        assist.body.addSpacing(12)
+        assist.body.addStretch(1)
+        self.shortcuts.setFixedHeight(32)
+        assist.body.addWidget(self.shortcuts)
         cards.addWidget(assist, 1)
         self.add_widget(overview)
 
+        self.vBoxLayout.addSpacing(22 - self.vBoxLayout.spacing())
         self.add_widget(SectionHeader(t, "战斗任务", "点开任务检查阵容、难度与场次，再从任务页开战。", size=19))
         self._task_grid = QGridLayout()
         self._task_grid.setSpacing(9)
@@ -178,6 +194,7 @@ class OverviewHomeTab(CustomTab):
             tile.clicked.connect(lambda _, key=kind: self._open_task(key))
             self._tiles[kind] = tile
         self.addLayout(self._task_grid)
+        self.vBoxLayout.addStretch(1)
         self._layout_tasks()
 
     def _layout_tasks(self):
@@ -264,6 +281,9 @@ class OverviewHomeTab(CustomTab):
         self.queue_count.setText(f"{counts[0] + counts[1]} 件" if counts else "—")
         self.queue_note.setText(f"装备石 {counts[0]} · 饰品石 {counts[1]}\n半成品待核查 {counts[2]} 件"
                                 if counts else "打开清单后生成本轮建议")
+        for summary in (self.gaps, self.queue_note):
+            summary.setMinimumHeight(summary.sizeHint().height())
+        self.overview_cards.setMinimumHeight(self.overview_cards.sizeHint().height())
 
     def _refresh_live(self):
         advisor = self._advisor()
