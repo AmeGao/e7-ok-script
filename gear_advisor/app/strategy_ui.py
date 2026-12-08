@@ -293,12 +293,10 @@ class StrategyPage(QWidget):
         self.summary.setToolTip(str(self.source))
 
     def set_source(self, path, *, replaced=False):
-        path = Path(path)
-        if path != self.source or replaced:
-            self.source = path
-            self.report = None
-            self.reportReady.emit(None)
+        self.source = Path(path)
+        if replaced:
             self._set_report(None)
+            self.reportReady.emit(None)
         self.refresh()
 
     def show_status(self, message):

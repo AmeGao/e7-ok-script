@@ -104,12 +104,13 @@ def single_gear_toast_copy(gear, evaluation):
 class SingleGearToastOverlay(QWidget):
     """A short-lived read-only decision; a new result updates the existing HWND."""
 
-    def __init__(self, follow_rect=None, *, duration_ms=6000, fade_ms=160):
+    def __init__(self, follow_rect=None, *, exclude_rect_fn=None, duration_ms=6000, fade_ms=160):
         super().__init__(None, OVERLAY_FLAGS)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._follow_rect = follow_rect
+        self._exclude_rect_fn = exclude_rect_fn
         self._duration_ms = duration_ms
         theme = AdvisorTheme()
         outer = QVBoxLayout(self)
@@ -147,7 +148,8 @@ class SingleGearToastOverlay(QWidget):
         self.metrics.setText(metrics)
         self._fade.stop()
         self.opacity.setOpacity(1.)
-        self._place(rect)
+        if not self._place(rect):
+            return
         if not self.isVisible():
             self.show()
         self._expiry.start(self._duration_ms)
@@ -159,8 +161,14 @@ class SingleGearToastOverlay(QWidget):
         width = min(810, max(370, game.width() - 42))
         width = min(width, game.width())
         height = max(47, self.layout().heightForWidth(width))
-        self.setGeometry(game.center().x() - width // 2, game.top() + max(42, round(.13 * game.height())),
-                         width, height)
+        bounds = QRect(game.center().x() - width // 2, game.top() + max(42, round(.13 * game.height())),
+                       width, height)
+        excluded = self._exclude_rect_fn() if self._exclude_rect_fn else None
+        if excluded is not None and excluded.intersects(bounds):
+            self.hide()
+            return False
+        self.setGeometry(bounds)
+        return True
 
     def _reposition(self):
         rect = self._follow_rect()

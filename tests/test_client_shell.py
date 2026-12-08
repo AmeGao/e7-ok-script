@@ -1,3 +1,4 @@
+import json
 import re
 import sys
 import tempfile
@@ -6,14 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QRect, Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
 
 from app_shell import ClientShell
 from config import config
-from gear_advisor_tab import GearAdvisorTab
-from home_tab import OverviewHomeTab
+from gear_advisor_tab import GearAdvisorTab, OkGearCapture
+from home_tab import OverviewHomeTab, SurfaceCard
 from ok.ui.qt.kit.navigation import NavigationView
 from ok.ui.qt.kit.theme import Theme, ThemeManager
 
@@ -23,9 +24,11 @@ if str(BUNDLE) not in sys.path:
 
 from app.home_state import overview_data, save_queue_summary
 from app.hud_overlay import SingleGearToastOverlay, single_gear_toast_copy
-from app.overlay_ui import MODERN_QSS
+from app.overlay_ui import MODERN_QSS, MainOverlayWindow
+from app.strategy_ui import StrategyPage
 from app.theme import AdvisorTheme, SEMANTIC_TONES
 from src.account_profile import AccountProfileManager, POOLS, build_preset_profile
+from src.updater import DataFoundationUpdater
 
 
 def process_for(milliseconds):
@@ -104,6 +107,9 @@ class ClientShellTest(unittest.TestCase):
                     self.assertIn("2,629", home.waterline.text())
                     self.assertIn("速度套 · 头盔", home.gaps.text())
                     self.assertIn("待核查 4 件", home.queue_note.text())
+                    clickable = [card for card in home.findChildren(SurfaceCard) if card.open_on_click]
+                    self.assertEqual(len(clickable), 2)
+                    self.assertTrue(all(card.cursor().shape() == Qt.CursorShape.PointingHandCursor for card in clickable))
                     tile = home._tiles["FireAdventUpperOneRun"]
                     self.assertEqual(tile.status.text(), "运行中")
                     self.assertEqual(tile.caption.text(), "地狱 · 2 场")
@@ -119,10 +125,106 @@ class ClientShellTest(unittest.TestCase):
                     home.hud_switch.click()
                     self.assertTrue(advisor.hud_enabled())
                     self.assertIsNone(advisor.panel)
+                    host.navigation.remove_item("tasks")
+                    ClientShell(None).on_show_main_window(host)
+                    self.assertIs(host.pages.currentWidget(), home)
                 finally:
                     home.dispose()
                     advisor.dispose()
                     host.close()
+
+    def test_home_dispose_disconnects_theme_once(self):
+        host_theme = ThemeManager()
+        with patch("home_tab.host_theme", host_theme), patch("home_tab.AdvisorTheme.refresh", autospec=True) as refresh:
+            home = OverviewHomeTab()
+            self.addCleanup(home.deleteLater)
+            home._refresh_timer.start()
+            host_theme.changed.emit()
+            refresh.assert_called_once_with(home.theme)
+            home.dispose()
+            home.dispose()
+            self.assertTrue(home._disposed)
+            self.assertFalse(home._refresh_timer.isActive())
+            host_theme.changed.emit()
+            refresh.assert_called_once_with(home.theme)
+
+    def test_startup_rescoring_keeps_queue_until_new_report_or_reimport(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "gear.txt"
+            gear = {"id": "one", "gear": "Weapon", "set": "SpeedSet", "rank": "Epic", "level": 85,
+                    "enhance": 0, "main": {"type": "Attack", "value": 100},
+                    "substats": [{"type": stat, "value": value} for stat, value in (
+                        ("AttackPercent", 8), ("CriticalHitChancePercent", 5),
+                        ("CriticalHitDamagePercent", 7), ("Speed", 4))]}
+            source.write_text(json.dumps({"items": [gear]}), encoding="utf-8")
+            profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
+            profile["meta"].update(source="gear_txt", gear_path=str(source), gear_count=1,
+                                   updated_at="2026-12-07T01:00:00+00:00")
+            AccountProfileManager(root).save(profile)
+            report = {"meta": profile["meta"], "pools": dict(zip(POOLS, ({"selected": [gear]}, {"selected": []}))),
+                      "unfinished": [], "rows": []}
+            save_queue_summary(root, report)
+            cache = root / "data" / "queue_summary.json"
+            previous = cache.read_bytes()
+
+            # Pause only the calibration; use the actual startup inventory worker.
+            with patch.object(DataFoundationUpdater, "load_dist", return_value={"builds": []}), \
+                 patch.object(StrategyPage, "refresh", autospec=True):
+                panel = MainOverlayWindow(root, frame_source=OkGearCapture(None))
+                try:
+                    panel._ensure_planning()
+                    self.assertIsNotNone(panel._inventory_job)
+                    self.assertTrue(panel._inventory_job.wait(5000))
+                    self.app.processEvents()
+                    self.assertEqual(panel.strategy_page.source, source)
+                    self.assertIsNone(panel.current_report)
+                    self.assertEqual(cache.read_bytes(), previous)
+                    self.assertEqual(overview_data(root, panel.profile, panel.current_report)[-1], [1, 0, 0])
+                finally:
+                    panel.force_quit()
+                    panel.deleteLater()
+                self.assertEqual(cache.read_bytes(), previous)
+
+                panel = MainOverlayWindow(root, frame_source=OkGearCapture(None))
+                try:
+                    panel._ensure_planning()
+                    self.assertEqual(cache.read_bytes(), previous)
+                    updated = {**profile, "meta": {**profile["meta"], "updated_at": "2026-12-08T01:00:00+00:00"}}
+                    panel.strategy_page._publish(updated)
+                    panel.strategy_page.reportReady.emit({**report, "meta": updated["meta"], "unfinished": [gear]})
+                    self.assertEqual(json.loads(cache.read_text(encoding="utf-8")),
+                                     {"updated_at": updated["meta"]["updated_at"], "counts": [1, 0, 1]})
+                    panel.strategy_page.set_source(source, replaced=True)
+                    self.assertIsNone(panel.current_report)
+                    self.assertFalse(cache.exists())
+                finally:
+                    panel.force_quit()
+                    panel.deleteLater()
+
+    def test_toast_skips_foreground_overlap_but_allows_other_screen(self):
+        game = {"left": 0, "top": 0, "width": 1280, "height": 720}
+        client_bounds = QRect(0, 0, 1280, 720)
+        window = SimpleNamespace(isActiveWindow=lambda: True)
+        panel = SimpleNamespace(window=lambda: window, _visible_frame_geometry=lambda: client_bounds)
+        toast = SingleGearToastOverlay(lambda: game,
+                                       exclude_rect_fn=lambda: MainOverlayWindow._toast_excluded_geometry(panel))
+        evaluation = {"valid": False, "errors": ["强化等级待确认"]}
+        try:
+            toast.present(game, {}, evaluation)
+            self.assertFalse(toast.isVisible())
+            client_bounds.moveLeft(1500)
+            toast.present(game, {}, evaluation)
+            self.assertTrue(toast.isVisible())
+            client_bounds.moveLeft(0)
+            toast._reposition()
+            self.assertFalse(toast.isVisible())
+            window.isActiveWindow = lambda: False
+            toast.present(game, {}, evaluation)
+            self.assertTrue(toast.isVisible())
+        finally:
+            toast.close()
+            toast.deleteLater()
 
     def test_toast_formats_roi_and_validation_and_restarts_its_timeout(self):
         gear = {"enhance": 0}

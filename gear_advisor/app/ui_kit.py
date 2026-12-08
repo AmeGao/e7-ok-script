@@ -14,8 +14,20 @@ class SurfaceCard(QFrame):
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(margins, margins, margins, margins)
         self.body.setSpacing(8)
-        self.open_on_click = False
+        self._open_on_click = False
         self.set_tone(theme, tone)
+
+    @property
+    def open_on_click(self):
+        return self._open_on_click
+
+    @open_on_click.setter
+    def open_on_click(self, enabled):
+        self._open_on_click = enabled
+        if enabled:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.unsetCursor()
 
     def mouseReleaseEvent(self, event):
         if self.open_on_click and event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):

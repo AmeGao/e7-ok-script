@@ -77,6 +77,7 @@ class OverviewHomeTab(CustomTab):
         self.setObjectName("e7_overview")
         self.setProperty("skip_transition", True)
         self.theme = AdvisorTheme(host_theme)
+        self._disposed = False
         self._columns = 0
         self._imported = False
         self._cached_overview = None
@@ -230,7 +231,7 @@ class OverviewHomeTab(CustomTab):
         super().hideEvent(event)
 
     def _refresh_overview(self):
-        if not self.isVisible():
+        if self._disposed or not self.isVisible():
             return
         advisor = self._advisor()
         if advisor is None:
@@ -311,6 +312,12 @@ class OverviewHomeTab(CustomTab):
                 break
 
     def dispose(self):
+        if self._disposed:
+            return
+        self._disposed = True
         self._refresh_timer.stop()
+        host_theme.changed.disconnect(self.theme.refresh)
+        if self._overview_source is not None:
+            self._overview_source.overviewChanged.disconnect(self._refresh_overview)
         communicate.task_done.disconnect(self._task_done)
         communicate.notification.disconnect(self._task_notification)

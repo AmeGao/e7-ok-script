@@ -16,8 +16,11 @@ class ClientShell:
         # registration, selection, accessibility and compact mode intact.
         if host.tasks_page is not None:
             navigation = host.navigation
-            entry = navigation.item(home.objectName())
-            tasks_entry = navigation.item(host.tasks_page.objectName())
-            section = tasks_entry.parentWidget().layout()
-            section.insertWidget(section.indexOf(tasks_entry), entry)
+            home_key = home.objectName()
+            tasks_key = host.tasks_page.objectName()
+            entry = navigation.item(home_key) if navigation.has_item(home_key) else None
+            tasks_entry = navigation.item(tasks_key) if navigation.has_item(tasks_key) else None
+            if entry is not None and tasks_entry is not None:
+                section = tasks_entry.parentWidget().layout()
+                section.insertWidget(section.indexOf(tasks_entry), entry)
         host.switch_to(home)

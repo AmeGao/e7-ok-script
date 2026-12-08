@@ -935,6 +935,7 @@ class MainOverlayWindow(QMainWindow):
         self._inventory_path = self.root / "data" / "inventory_scores.json"
         self._inventory = None
         self._inventory_job = None
+        self._inventory_replaced = False
         self._inventory_error = ""
         self._inventory_context = scoring_context(self.library, self.cfg.rating_tier)
         try:
@@ -959,7 +960,7 @@ class MainOverlayWindow(QMainWindow):
         )
         self._hud.openDetailRequested.connect(self.focus_gear_detail)
         self._hud.closeRequested.connect(self.toggle_hud)
-        self._toast = SingleGearToastOverlay(self._toast_target_rect)
+        self._toast = SingleGearToastOverlay(self._toast_target_rect, exclude_rect_fn=self._toast_excluded_geometry)
         self._detail_capture_rect = None
         self._tracker = build_scroll_tracker(self, frame_source=frame_source)
         self._tracker.scrollStarted.connect(self._on_game_scene_changed)
@@ -1309,7 +1310,7 @@ class MainOverlayWindow(QMainWindow):
             return
         dialog = GearExportDialog(self.root, self)
         if dialog.exec() and dialog.saved_path is not None:
-            self._calculate_inventory(dialog.saved_path)
+            self._calculate_inventory(dialog.saved_path, replaced=True)
 
     def import_gear(self):
         if self._inventory_job is not None:
@@ -1319,13 +1320,14 @@ class MainOverlayWindow(QMainWindow):
             "Fribbels 存档 (*.txt *.json);;所有文件 (*)",
         )
         if filename:
-            self._calculate_inventory(Path(filename))
+            self._calculate_inventory(Path(filename), replaced=True)
 
-    def _calculate_inventory(self, source):
+    def _calculate_inventory(self, source, *, replaced=False):
         self._ensure_planning()
         if self._inventory_job is not None:
             return
         self._inventory_error = ""
+        self._inventory_replaced = replaced
         self._inventory_job = InventoryWorker(
             source, self.library, self.cfg.rating_tier, self._inventory_path, self,
         )
@@ -1342,6 +1344,7 @@ class MainOverlayWindow(QMainWindow):
 
     def _inventory_finished(self):
         job = self._inventory_job
+        replaced = self._inventory_replaced
         self._inventory_job = None
         job.deleteLater()
         if self._force_quit:
@@ -1366,7 +1369,7 @@ class MainOverlayWindow(QMainWindow):
         valid = sum(item["evaluation"]["valid"] for item in self._inventory.items)
         self.status_bar.setText(f"装备库已评分 {valid} / {total} 件 · {self._inventory.snapshot['hero_count']} 条英雄记录")
         if isinstance(job.source, Path):
-            self.strategy_page.set_source(job.source, replaced=True)
+            self.strategy_page.set_source(job.source, replaced=replaced)
         elif self.strategy_page.job is None:
             self.strategy_page.show_status("")
 
@@ -1608,6 +1611,11 @@ class MainOverlayWindow(QMainWindow):
                 return self._frame_source.game_rect()
         elif is_game_window_foreground() or self.isActiveWindow():
             return find_game_window_rect()
+        return None
+
+    def _toast_excluded_geometry(self):
+        if self.window().isActiveWindow():
+            return self._visible_frame_geometry()
         return None
 
     def _present_detail_toast(self, gear, evaluation):
