@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFormLayout,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -40,22 +39,21 @@ from src.schema import SET2_KEYS, SET4_KEYS, VALID_SETS
 from src.updater import DataFoundationUpdater
 from .config import AppConfig, CAPTURE_HOTKEY, DETAIL_HOTKEY, HUD_TOGGLE_HOTKEY, default_if_alt
 from .theme import AdvisorTheme
+from .ui_kit import SectionHeader, SurfaceCard
 from .updater_dialog import UpdateWorker
 
 
 DIALOG_QSS = """
 QDialog { background: %window%; }
-QWidget { color: %text%; font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 16px; }
+QWidget { color: %text%; font-family: "Microsoft YaHei UI", "PingFang SC", sans-serif; font-size: 14px; }
 QTabWidget::pane { border: 1px solid %border%; border-radius: 10px; background: %surface%; padding: 8px; }
 QTabBar::tab { background: %surface%; color: %text_secondary%; border: 1px solid %border%; border-bottom: none; padding: 7px 10px; margin-right: 4px; border-top-left-radius: 8px; border-top-right-radius: 8px; font-weight: 500; }
 QTabBar::tab:selected { background: %control_hover%; color: %text%; border-color: %accent%; font-weight: 600; }
 QTabBar::tab:hover:!selected { color: %text%; background: %control_hover%; }
-QGroupBox { border: 1px solid %border%; border-radius: 8px; margin-top: 12px; padding: 12px 10px 10px 10px; font-weight: 600; color: %text%; background: %surface_alt%; }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 6px; color: %accent_text%; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { background: %window%; border: 1px solid %border%; border-radius: 6px; padding: 5px 8px; color: %text%; min-height: 20px; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus { border-color: %accent%; }
 QDoubleSpinBox:disabled, QPushButton:disabled { color: %text_tertiary%; }
-QPushButton { background: %separator%; border: 1px solid %border_strong%; border-radius: 6px; padding: 6px 12px; color: %text%; }
+QPushButton { background: %separator%; border: 1px solid %border_strong%; border-radius: 10px; padding: 6px 12px; color: %text%; }
 QPushButton:hover { background: %control_hover%; border-color: %accent_text%; }
 QPushButton#accentBtn { background: %accent%; border: none; color: %on_accent%; font-weight: 600; }
 QPushButton#accentBtn:hover { background: %accent_hover%; }
@@ -132,8 +130,10 @@ class SettingsDialog(QDialog):
         )
         lay.addWidget(engine_banner)
 
-        g2 = QGroupBox("快捷键与评级偏好")
-        form2 = QFormLayout(g2)
+        g2 = SurfaceCard(self.theme)
+        g2.body.addWidget(SectionHeader(self.theme, "快捷键与评级偏好", size=16))
+        form2 = QFormLayout()
+        g2.body.addLayout(form2)
         form2.setSpacing(10)
         self.hotkey = QLineEdit(self.cfg.capture_hotkey)
         self.hud_hotkey = QLineEdit(self.cfg.hud_toggle_hotkey)
@@ -158,6 +158,9 @@ class SettingsDialog(QDialog):
         if not self.embedded:
             form2.addRow("", self.always_on_top)
         form2.addRow("", self.auto_follow)
+        self.toast_enabled = QCheckBox("单件识别后显示强化页决策浮条")
+        self.toast_enabled.setChecked(self.cfg.single_gear_toast)
+        form2.addRow("", self.toast_enabled)
         self.use_roi_engine = QCheckBox("实时评估采用账号强化策略")
         self.use_roi_engine.setChecked(self.cfg.use_roi_engine)
         form2.addRow("", self.use_roi_engine)
@@ -183,8 +186,9 @@ class SettingsDialog(QDialog):
         )
         lay.addWidget(self.db_status_label)
 
-        g1 = QGroupBox("Fribbels 配装同步")
-        g1_lay = QVBoxLayout(g1)
+        g1 = SurfaceCard(self.theme)
+        g1.body.addWidget(SectionHeader(self.theme, "Fribbels 配装同步", size=16))
+        g1_lay = g1.body
         hint = QLabel("快速增量同步跳过 30 天内已入库的英雄，优先使用本地样本。默认范围为五星和常用三星、四星，填英文名可指定英雄。")
         hint.setWordWrap(True)
         self.theme.style(hint, "color: %text_secondary%; font-size: 14px;")
@@ -223,8 +227,9 @@ class SettingsDialog(QDialog):
         g1_lay.addWidget(self.sync_status)
         lay.addWidget(g1)
 
-        g2 = QGroupBox("官方白值同步 / 外部数据导入")
-        g2_lay = QVBoxLayout(g2)
+        g2 = SurfaceCard(self.theme)
+        g2.body.addWidget(SectionHeader(self.theme, "官方白值同步 / 外部数据导入", size=16))
+        g2_lay = g2.body
         base_row = QHBoxLayout()
         import_row = QHBoxLayout()
         btn_online_base = QPushButton("在线同步官方白值")
@@ -264,8 +269,10 @@ class SettingsDialog(QDialog):
         self.theme.style(tip, "color: %text_secondary%; font-size: 14px;")
         lay.addWidget(tip)
 
-        form_box = QGroupBox("新增 / 覆盖自定义流派")
-        grid = QGridLayout(form_box)
+        form_box = SurfaceCard(self.theme)
+        form_box.body.addWidget(SectionHeader(self.theme, "新增 / 覆盖自定义流派", size=16))
+        grid = QGridLayout()
+        form_box.body.addLayout(grid)
         self.c_name = QLineEdit()
         self.c_name.setPlaceholderText("英雄中文名，如 暗肯")
         self.c_id = QLineEdit()
@@ -561,5 +568,6 @@ class SettingsDialog(QDialog):
         self.cfg.rating_tier = self.tier.currentData()
         self.cfg.always_on_top = self.always_on_top.isChecked()
         self.cfg.auto_follow_scroll = self.auto_follow.isChecked()
+        self.cfg.single_gear_toast = self.toast_enabled.isChecked()
         self.cfg.use_roi_engine = self.use_roi_engine.isChecked()
         return self.cfg

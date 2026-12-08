@@ -9,8 +9,10 @@ config = {
     "gui_title": "Epic Seven · ok-script",
     "game_name": "第七史诗",
     "gui": {"type": "qt"},
+    "window_size": {"width": 1280, "height": 800, "min_width": 980, "min_height": 660},
+    "my_app": ["app_shell", "ClientShell"],
     "gear_advisor_root": str(ROOT / "gear_advisor"),
-    "custom_tabs": [["gear_advisor_tab", "GearAdvisorTab"]],
+    "custom_tabs": [["home_tab", "OverviewHomeTab"], ["gear_advisor_tab", "GearAdvisorTab"]],
     "config_folder": str(ROOT / "configs"),
     "screenshots_folder": str(ROOT / "screenshots"),
     "windows": {

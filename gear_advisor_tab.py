@@ -3,13 +3,21 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Signal
+from PySide6.QtCore import QEvent, QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QLabel
 
 from ok import og
 from ok.task.exceptions import ExecutorBusyException
-from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.widget.CustomTab import CustomTab
+
+
+def host_game_status(executor):
+    window = executor.device_manager.hwnd_window if executor is not None else None
+    if window is None or not window.exists or not window.pos_valid:
+        return None
+    x, y = window.get_capture_origin()
+    return {"left": x, "top": y, "width": window.real_width or window.width,
+            "height": window.real_height or window.height}
 
 
 class OkGearCapture(QObject):
@@ -28,7 +36,10 @@ class OkGearCapture(QObject):
         self._closed = False
 
     def _game_window(self):
-        return self.executor.device_manager.hwnd_window
+        return self.executor.device_manager.hwnd_window if self.executor is not None else None
+
+    def game_rect(self):
+        return host_game_status(self.executor)
 
     def is_game_foreground(self):
         window = self._game_window()
@@ -122,10 +133,12 @@ class OkGearCapture(QObject):
 
 
 class GearAdvisorTab(CustomTab):
-    icon = "shield"
+    icon = "layers"
+    overviewChanged = Signal()
 
     def __init__(self):
         super().__init__()
+        self.setProperty("skip_transition", True)
         self.panel = None
         self.capture_source = None
         self.hotkeys = None
@@ -133,8 +146,12 @@ class GearAdvisorTab(CustomTab):
         self._host = None
         self._disposed = False
         self._startup_error = None
-        self.vBoxLayout.setSpacing(13)
-        self.add_widget(Label("装备评估", "display"))
+        self._initial_hud = False
+        self._preferences = None
+        self.vBoxLayout.setContentsMargins(12, 6, 12, 10)
+        self.vBoxLayout.setSpacing(0)
+        QTimer.singleShot(0, self._ensure_hotkeys)
+        QApplication.instance().aboutToQuit.connect(self.dispose)
 
     @property
     def name(self):
@@ -146,19 +163,18 @@ class GearAdvisorTab(CustomTab):
             self._build_page()
 
     def _build_page(self):
-        root = Path(og.config["gear_advisor_root"]).resolve()
+        if self.panel is not None or self._disposed or self._startup_error is not None:
+            return
+        root = self._project_root()
         if not (root / "app" / "overlay_ui.py").is_file():
             self._startup_error = QLabel(f"找不到装备评估项目：{root}")
             self._startup_error.setWordWrap(True)
             self.add_widget(self._startup_error)
             return
-        if str(root) not in sys.path:
-            sys.path.append(str(root))
-        from app.main import GlobalHotkeyManager, HotkeyBridge
         from app.overlay_ui import MainOverlayWindow
 
+        self._ensure_hotkeys()
         self._host = self.window()
-        self.capture_source = OkGearCapture(self.executor, self)
         try:
             self.panel = MainOverlayWindow(root, parent=self.view, frame_source=self.capture_source)
         except (OSError, ValueError) as error:
@@ -169,22 +185,48 @@ class GearAdvisorTab(CustomTab):
             return
         self._host.installEventFilter(self)
         self.panel.detailRequested.connect(self._show_in_host)
+        self.panel.overviewChanged.connect(self.overviewChanged)
         self.add_widget(self.panel, 1)
         self.panel.show()
+        self.panel.hotkeysChanged.connect(self._load_hotkeys)
+        self.panel.set_hud_enabled(self._initial_hud)
 
+    @staticmethod
+    def _project_root():
+        root = Path(og.config["gear_advisor_root"]).resolve()
+        if str(root) not in sys.path:
+            sys.path.append(str(root))
+        return root
+
+    def preferences(self):
+        if self.panel is not None:
+            return self.panel.cfg
+        if self._preferences is None:
+            root = self._project_root()
+            from app.config import ConfigManager
+            self._preferences = ConfigManager(root).load()
+        return self._preferences
+
+    def _ensure_hotkeys(self):
+        if self._disposed or self.hotkeys is not None:
+            return
+        cfg = self.preferences()
+        from app.hotkeys import GlobalHotkeyManager, HotkeyBridge
+        self.capture_source = OkGearCapture(self.executor, self)
         self._hotkey_bridge = HotkeyBridge(self)
         self._hotkey_bridge.captureTriggered.connect(self._capture_hotkey)
         self._hotkey_bridge.hudToggleTriggered.connect(self._hud_hotkey)
         self._hotkey_bridge.detailTriggered.connect(self._detail_hotkey)
         self.hotkeys = GlobalHotkeyManager(self._hotkey_bridge)
-        self.panel.hotkeysChanged.connect(self._load_hotkeys)
-        self._load_hotkeys(self.panel.cfg.capture_hotkey, self.panel.cfg.hud_toggle_hotkey, self.panel.cfg.detail_hotkey)
-        QApplication.instance().aboutToQuit.connect(self.dispose)
+        self._load_hotkeys(cfg.capture_hotkey, cfg.hud_toggle_hotkey, cfg.detail_hotkey)
 
     def _load_hotkeys(self, *keys):
         try:
             self.hotkeys.reload(*keys)
         except Exception as error:
+            if self.panel is None:
+                self.logger.warning(f"快捷键不可用：{error}")
+                return
             if self.hotkeys.hotkeys is not None:
                 self.panel.cfg.capture_hotkey, self.panel.cfg.hud_toggle_hotkey, self.panel.cfg.detail_hotkey = (
                     self.hotkeys.hotkeys
@@ -194,15 +236,41 @@ class GearAdvisorTab(CustomTab):
 
     def _capture_hotkey(self):
         if self.capture_source.is_game_foreground():
-            self.panel.trigger_capture()
+            self.open_view(0, "capture")
 
     def _hud_hotkey(self):
         if self.capture_source.is_game_foreground():
-            self.panel.toggle_hud()
+            self.set_assist("hud", not self.hud_enabled())
 
     def _detail_hotkey(self):
-        if self.capture_source.is_game_foreground():
+        if self.panel is not None and self.capture_source.is_game_foreground():
             self.panel.open_hovered_detail()
+
+    def hud_enabled(self):
+        return self.panel.hud_enabled() if self.panel else self._initial_hud
+
+    def set_assist(self, key, enabled):
+        if key == "hud":
+            self._initial_hud = enabled
+            if self.panel is not None:
+                self.panel.set_hud_enabled(enabled)
+        elif self.panel is not None:
+            self.panel.set_toast_enabled(enabled)
+        else:
+            cfg = self.preferences()
+            cfg.single_gear_toast = enabled
+            from app.config import ConfigManager
+            ConfigManager(self._project_root()).save(cfg)
+
+    def open_view(self, index, action=None):
+        self._build_page()
+        if self.panel is None:
+            return
+        self.panel.pages.setCurrentIndex(index)
+        if action == "capture":
+            self.panel.trigger_capture()
+        elif action == "import":
+            self.panel.import_gear()
 
     def _show_in_host(self):
         self._host.switch_to(self)

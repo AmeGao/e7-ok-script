@@ -18,6 +18,8 @@ _DARK = {
 }
 _TOKEN = re.compile(r"%([a-z_]+)%")
 
+SEMANTIC_TONES = ("neutral", "push", "speed", "lock", "stop", "warning")
+
 
 def embedded_theme():
     # The host has already installed this kit. Standalone builds need not
@@ -51,6 +53,14 @@ class AdvisorTheme:
         tokens["success_fill"] = "#15803d" if self.dark else tokens["success"]
         tokens["epic"] = tokens["danger"]
         tokens["heroic"] = "#c084fc" if self.dark else "#7e22ce"
+        tokens["card"] = _mix(tokens["surface"], tokens["accent"], .025 if self.dark else .012)
+        tokens["hero_card"] = _mix(tokens["surface"], tokens["accent"], .12 if self.dark else .055)
+        tokens["soft_border"] = _mix(tokens["surface"], tokens["text"], .12 if self.dark else .085)
+        inks = ("#b6c3d7", "#9ce3bd", "#ffda97", "#a9ccff", "#fcb3be", "#ffe28a") if self.dark else (
+            "#45546a", "#136142", "#784a08", "#254f94", "#9a3148", "#744a00")
+        for tone, ink in zip(SEMANTIC_TONES, inks):
+            tokens[f"badge_{tone}_text"] = ink
+            tokens[f"badge_{tone}_bg"] = _mix(tokens["card"], ink, .16 if self.dark else .095)
         self.tokens = tokens
 
     def render(self, source):

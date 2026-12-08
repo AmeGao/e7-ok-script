@@ -57,6 +57,11 @@ class BundledGearAdvisorTest(unittest.TestCase):
             try:
                 self.assertGreater(tab.panel.library["build_count"], 0)
                 self.assertFalse(tab.panel._hud.is_enabled())
+                self.assertIsNone(tab.panel._strategy_page)
+                self.assertIsNone(tab.panel._inventory_page)
+                tab.panel.pages.setCurrentIndex(2)
+                self.assertEqual(tab.panel.pages.currentIndex(), 2)
+                self.assertIs(tab.panel.pages.currentWidget(), tab.panel.inventory_page)
                 self.assertEqual([tab.panel.strategy_page.budgets[pool].value() for pool in POOLS], [8., 5.])
                 for page, index in zip(tab.panel.nav_buttons, (0, 1, 2)):
                     page.click()
@@ -71,6 +76,7 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 finally:
                     settings.deleteLater()
                 rect = {"left": 0, "top": 0, "width": frame.width, "height": frame.height}
+                tab.panel._toast_target_rect = lambda: rect
                 with patch.object(tab.capture_source, "request"):
                     tab.panel.trigger_capture()
                     tab.capture_source.captured.emit(np.asarray(frame)[:, :, ::-1].copy(), rect)
@@ -88,6 +94,10 @@ class BundledGearAdvisorTest(unittest.TestCase):
                 self.assertEqual(tab.panel.pages.currentIndex(), 0)
                 self.assertTrue(card._expanded)
                 self.assertTrue(tab.panel.filter_bar.isHidden())
+                self.assertTrue(tab.panel._toast.isVisible())
+                self.assertIn("GS", tab.panel._toast.metrics.text())
+                tab.panel.set_toast_enabled(False)
+                self.assertFalse(tab.panel._toast.isVisible())
 
                 path = isolated_root / "gear.txt"
                 gear = {**card.last_gear, "id": "weapon", "ingameEquippedId": "undefined"}

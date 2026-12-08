@@ -162,8 +162,8 @@ class InventoryPage(QWidget):
         self.report = None
         self._decisions = {}
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 13, 14, 12)
+        root.setSpacing(9)
         filters = QHBoxLayout()
         self.slot = QComboBox()
         self.set_filter = QComboBox()

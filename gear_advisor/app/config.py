@@ -34,6 +34,7 @@ class AppConfig:
     rating_tier: str = "standard"  # relaxed | standard | strict
     always_on_top: bool = True
     auto_follow_scroll: bool = True
+    single_gear_toast: bool = True
     window_opacity: float = 0.96
     hero_sync_workers: int = 1
     window_pos: Optional[Dict[str, int]] = None

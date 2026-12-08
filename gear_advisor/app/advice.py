@@ -13,6 +13,19 @@ def decision_headline(decision):
             "保留": "保留（本档不投）"}.get(decision["headline"], decision["headline"])
 
 
+def decision_badge(decision):
+    if not decision:
+        return "待校对", "warning"
+    headline = decision["headline"]
+    if decision["code"] == "SPEED_CHECK" or decision.get("route") == "测速" and decision["code"] in CONTINUE_CODES:
+        return f"试到 +{decision['next_stage']} 测速", "speed"
+    if decision["code"] in CONTINUE_CODES:
+        return headline, "push"
+    if decision["code"] == "LOCK_RESET":
+        return "停手 · 锁等重置石", "lock"
+    return ("立刻停手", "stop") if headline == "停手" else ("保留", "neutral")
+
+
 def advice_copy(gear, evaluation):
     decision = evaluation.get("roi_decision")
     if decision:
@@ -44,7 +57,7 @@ def advice_headline_html(headline):
 
 def advice_detail_html(gear, evaluation):
     _, reason = advice_copy(gear, evaluation)
-    parts = [escape(reason)] if reason else []
+    parts = [f"<span style='color:%text%;font-size:14px;'>{escape(reason)}</span>"] if reason else []
     d = evaluation.get("roi_decision")
     if d:
         slot = SLOT_NAMES.get(gear.get("gear"), "")

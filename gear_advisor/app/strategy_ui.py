@@ -4,18 +4,20 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QRect, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout,
-    QLabel, QListWidget, QProgressBar, QPushButton, QScrollArea, QSplitter,
-    QTabWidget, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, QHBoxLayout,
+    QLabel, QListWidget, QListWidgetItem, QProgressBar, QPushButton, QScrollArea, QSplitter,
+    QStyle, QStyledItemDelegate, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from src.account_profile import POOLS, SLOT_NAMES, build_profile_from_gear_txt, build_preset_profile, shortage_summary
 from src.roi_report import POOL_NAMES, estimated_budgets, export_report, gear_label
 from src.schema import PLAY_MODES, VALID_SETS
 
-from .advice import decision_headline
+from .advice import decision_badge
+from .ui_kit import SectionHeader, SurfaceCard, text_label
 
 STAGE_LABELS = {
     "starter_pve": "开荒 · PVE", "mid_gvg": "发展期 · GVG",
@@ -54,12 +56,15 @@ class GearDetailPane(QScrollArea):
         self.theme = theme
         self.setWidgetResizable(True)
         self.setMinimumWidth(0)
+        self.theme.style(self.viewport(), "background: %window%;")
 
     def show_gear(self, gear=None, decision=None, item=None, *, empty="选择一件装备查看详情"):
         previous = self.takeWidget()
         if previous is not None:
             previous.deleteLater()
         body = QWidget()
+        body.setObjectName("advisorDetailBody")
+        self.theme.style(body, "QWidget#advisorDetailBody { background: %window%; }")
         layout = QVBoxLayout(body)
         layout.setContentsMargins(6, 0, 4, 0)
         if gear is None:
@@ -71,6 +76,55 @@ class GearDetailPane(QScrollArea):
             layout.addWidget(self.factory(gear, decision, item))
         layout.addStretch()
         self.setWidget(body)
+
+
+
+class QueueCardDelegate(QStyledItemDelegate):
+    def __init__(self, theme, parent):
+        super().__init__(parent)
+        self.theme = theme
+
+    def sizeHint(self, option, index):
+        return QSize(230, 61)
+
+    def paint(self, painter, option, index):
+        title, action, tone, metric = index.data(Qt.ItemDataRole.UserRole)
+        colors = self.theme.tokens
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        rect = option.rect.adjusted(3, 3, -4, -3)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QColor(colors["accent_text" if selected else "soft_border"]))
+        painter.setBrush(QColor(colors["hero_card" if selected or hovered else "card"]))
+        painter.drawRoundedRect(rect, 11, 11)
+
+        font = QFont(option.font)
+        font.setPixelSize(12)
+        font.setBold(True)
+        painter.setFont(font)
+        badge_width = QFontMetrics(font).horizontalAdvance(action) + 15
+        badge = QRect(rect.right() - badge_width - 10, rect.top() + 8, badge_width, 19)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(colors[f"badge_{tone}_bg"]))
+        painter.drawRoundedRect(badge, 9, 9)
+        painter.setPen(QColor(colors[f"badge_{tone}_text"]))
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, action)
+
+        font.setPixelSize(14)
+        painter.setFont(font)
+        title_rect = QRect(rect.left() + 10, rect.top() + 6, max(0, badge.left() - rect.left() - 16), 23)
+        painter.setPen(QColor(colors["text"]))
+        painter.drawText(title_rect, Qt.AlignmentFlag.AlignVCenter,
+                         QFontMetrics(font).elidedText(title, Qt.TextElideMode.ElideRight, title_rect.width()))
+        font.setBold(False)
+        font.setPixelSize(12)
+        painter.setFont(font)
+        painter.setPen(QColor(colors["text_secondary"]))
+        metric_rect = rect.adjusted(10, 29, -7, -3)
+        painter.drawText(metric_rect, Qt.AlignmentFlag.AlignVCenter,
+                         QFontMetrics(font).elidedText(metric, Qt.TextElideMode.ElideRight, metric_rect.width()))
+        painter.restore()
 
 
 class StrategyPage(QWidget):
@@ -91,13 +145,14 @@ class StrategyPage(QWidget):
         self._debounce = QTimer(self, singleShot=True, interval=300)
         self._debounce.timeout.connect(self.refresh)
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 10)
-        root.setSpacing(8)
+        root.setContentsMargins(14, 13, 14, 12)
+        root.setSpacing(9)
         flow = QHBoxLayout()
         root.addLayout(flow)
 
-        archive = QGroupBox("存档")
-        source_layout = QVBoxLayout(archive)
+        archive = SurfaceCard(theme, margins=12)
+        source_layout = archive.body
+        source_layout.addWidget(SectionHeader(theme, "存档", size=16))
         self.summary = QLabel()
         self.summary.setTextFormat(Qt.TextFormat.PlainText)
         self.summary.setWordWrap(True)
@@ -111,8 +166,11 @@ class StrategyPage(QWidget):
         source_layout.addStretch()
         flow.addWidget(archive, 1)
 
-        target = QGroupBox("目标")
-        form = QFormLayout(target)
+        target = SurfaceCard(theme, margins=12)
+        target.body.addWidget(SectionHeader(theme, "目标", size=16))
+        form = QFormLayout()
+        target.body.addLayout(form)
+        target.body.addStretch()
         modes = QHBoxLayout()
         self.modes = {mode: QCheckBox(mode) for mode in PLAY_MODES}
         for check in self.modes.values():
@@ -134,9 +192,11 @@ class StrategyPage(QWidget):
         form.addRow("阶段预设", self.stage)
         flow.addWidget(target, 1)
 
-        budget = QGroupBox("预算")
-        form = QFormLayout(budget)
-        note = QLabel("填可把几件装备强到 +15 的材料量")
+        budget = SurfaceCard(theme, margins=12)
+        budget.body.addWidget(SectionHeader(theme, "预算", size=16))
+        form = QFormLayout()
+        budget.body.addLayout(form)
+        note = QLabel("按满强件数填写（+0 → +15）")
         note.setWordWrap(True)
         tooltip = "1 份 = 将一件 Lv85 装备从 +0 强到 +15 的经验。半份填 0.5；两类材料分开计算。"
         note.setToolTip(tooltip)
@@ -178,6 +238,12 @@ class StrategyPage(QWidget):
         self.cancel.hide()
         progress_row.addWidget(self.progress, 1)
         progress_row.addWidget(self.cancel)
+        self.update_notice = text_label(theme, tone="accent_text", size=12)
+        self.update_notice.hide()
+        self._notice_timer = QTimer(self, singleShot=True, interval=2000)
+        self._notice_timer.timeout.connect(self.update_notice.hide)
+        progress_row.addStretch()
+        progress_row.addWidget(self.update_notice)
         root.addLayout(progress_row)
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
@@ -188,9 +254,14 @@ class StrategyPage(QWidget):
 
         results = QSplitter(Qt.Orientation.Horizontal)
         self.tabs = QTabWidget()
+        self.tabs.tabBar().setUsesScrollButtons(False)
+        self.tabs.tabBar().setExpanding(True)
         self.lists = []
         for title in ("装备石必点", "饰品石必点", "半成品止损"):
             listing = QListWidget()
+            listing.setMouseTracking(True)
+            listing.setMinimumWidth(290)
+            listing.setItemDelegate(QueueCardDelegate(theme, listing))
             listing.currentRowChanged.connect(self._show_selected)
             self.lists.append(listing)
             self.tabs.addTab(listing, title)
@@ -200,7 +271,7 @@ class StrategyPage(QWidget):
         self.detail.show_gear(empty="导入存档后，这里显示强化建议和英雄推荐")
         results.addWidget(self.detail)
         results.setStretchFactor(1, 1)
-        results.setSizes([360, 490])
+        results.setSizes([335, 515])
         root.addWidget(results, 1)
         self.set_archive(None)
 
@@ -277,7 +348,8 @@ class StrategyPage(QWidget):
             except (OSError, ValueError) as error:
                 self.show_status(f"未能保存目标：{error}")
             else:
-                self.show_status("目标已生效。导入存档后可按账号库存生成清单。")
+                self.show_status("导入存档后可按账号库存生成清单。")
+                self._updated_notice("目标已更新")
             return
 
         def work(progress):
@@ -337,9 +409,15 @@ class StrategyPage(QWidget):
             self._set_report(report)
             self.reportReady.emit(report)
             self._update_summary()
+            self._updated_notice("已更新清单")
             self.show_status(" · ".join(
                 f"{pool['name']}池线 {pool['pool_line']:.2f} / 下档用量 {pool['next_spend']:g} 份"
                 for pool in report["pools"].values()))
+
+    def _updated_notice(self, message):
+        self.update_notice.setText(message)
+        self.update_notice.show()
+        self._notice_timer.start()
 
     def _publish(self, profile):
         self.profile = self.manager.save(profile)
@@ -373,9 +451,18 @@ class StrategyPage(QWidget):
             listing.clear()
             for row in rows:
                 decision = row["decision"]
-                label = (f"{decision_headline(decision)} · ROI {decision['roi']:.2f}"
-                         if decision else "保留 · 词条不完整或超出模型")
-                listing.addItem(f"{gear_label(row)}\n{label}")
+                gear_title = gear_label(row)
+                action, tone = decision_badge(decision)
+                if decision and decision["code"] in ("CONTINUE", "MUST_PUSH", "SPEED_CHECK"):
+                    chance = ("先试一档" if (decision.get("speed") or {}).get("probe_only")
+                              else f"达标 {decision['p_gate']:.0%}")
+                    metric = f"{chance} · 净耗 {decision['exp_cost']:.2f} 份"
+                else:
+                    metric = decision["reason"] if decision else "词条不完整或超出模型"
+                item = QListWidgetItem(f"{gear_title} · {action}\n{metric}")
+                item.setData(Qt.ItemDataRole.UserRole, (gear_title, action, tone, metric))
+                item.setToolTip(item.text())
+                listing.addItem(item)
             listing.blockSignals(False)
             self.tabs.setTabText(tab, f"{title} {len(rows)}" if report else title)
         self._select_first(self.tabs.currentIndex())

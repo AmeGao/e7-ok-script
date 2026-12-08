@@ -1,0 +1,173 @@
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QStackedWidget, QWidget
+
+from app_shell import ClientShell
+from config import config
+from gear_advisor_tab import GearAdvisorTab
+from home_tab import OverviewHomeTab
+from ok.ui.qt.kit.navigation import NavigationView
+from ok.ui.qt.kit.theme import Theme, ThemeManager
+
+BUNDLE = Path(config["gear_advisor_root"])
+if str(BUNDLE) not in sys.path:
+    sys.path.append(str(BUNDLE))
+
+from app.home_state import overview_data, save_queue_summary
+from app.hud_overlay import SingleGearToastOverlay, single_gear_toast_copy
+from app.overlay_ui import MODERN_QSS
+from app.theme import AdvisorTheme, SEMANTIC_TONES
+from src.account_profile import AccountProfileManager, POOLS, build_preset_profile
+
+
+def process_for(milliseconds):
+    loop = QEventLoop()
+    QTimer.singleShot(milliseconds, loop.quit)
+    loop.exec()
+
+
+class ShellHarness(QWidget):
+    def __init__(self, home, advisor):
+        super().__init__()
+        self.navigation = NavigationView()
+        self.pages = QStackedWidget()
+        layout = QHBoxLayout(self)
+        layout.addWidget(self.navigation)
+        layout.addWidget(self.pages)
+        self.tasks_page = QWidget()
+        self.tasks_page.setObjectName("tasks")
+        self.navigation.add_section("run", "运行")
+        self.navigation.add_section("game", "游戏")
+        for tab, name, section in ((home, home.name, "game"), (self.tasks_page, "任务", "run"),
+                                   (advisor, advisor.name, "game")):
+            self.pages.addWidget(tab)
+            self.navigation.add_item(tab.objectName(), name, "grid", section)
+        self.show_task = Mock()
+        self.switch_to(self.tasks_page)
+
+    def switch_to(self, page):
+        self.pages.setCurrentWidget(page)
+        self.navigation.set_current(page.objectName())
+
+
+class ClientShellTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_home_state_and_shortcut_navigation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = build_preset_profile("late_pvp", ["RTA"], "balanced", [])
+            profile["meta"].update(source="gear_txt", gear_path=str(root / "gear.txt"), gear_count=2629)
+            profile["set_slot_gaps"]["SpeedSet|Helmet"].update(demand_k=6, supply_at_meta=1,
+                                                              active=True, primary=True, band="极缺")
+            AccountProfileManager(root).save(profile)
+            report = {"meta": profile["meta"], "pools": dict(zip(POOLS, ({"selected": [1, 2]}, {"selected": [3]}))),
+                      "unfinished": [4, 5, 6, 7]}
+            save_queue_summary(root, report)
+            meta, _, gaps, counts = overview_data(root)
+            self.assertEqual((meta["gear_count"], gaps[0]["slot"], counts), (2629, "Helmet", [2, 1, 4]))
+
+            game = SimpleNamespace(exists=True, pos_valid=True, real_width=1920, real_height=1080,
+                                   get_capture_origin=lambda: (0, 0))
+            task = SimpleNamespace(name="火降临", config={"难度": "地狱", "场次": 2},
+                                   running=True, enabled=True, paused=False)
+            executor = SimpleNamespace(device_manager=SimpleNamespace(hwnd_window=game),
+                                       get_task_by_class_name=lambda key: task if key == "FireAdventUpperOneRun" else None)
+            fake = SimpleNamespace(config={"gear_advisor_root": tmp})
+            with patch("home_tab.og", fake), patch("gear_advisor_tab.og", fake), \
+                 patch("app.hotkeys.GlobalHotkeyManager.reload"):
+                home, advisor = OverviewHomeTab(), GearAdvisorTab()
+                home.executor = advisor.executor = executor
+                host = ShellHarness(home, advisor)
+                self.addCleanup(host.deleteLater)
+                try:
+                    ClientShell(None).on_show_main_window(host)
+                    self.assertIs(host.pages.currentWidget(), home)
+                    run_entry = host.navigation.item("tasks")
+                    home_entry = host.navigation.item(home.objectName())
+                    section = run_entry.parentWidget().layout()
+                    self.assertGreater(section.indexOf(run_entry), section.indexOf(home_entry))
+                    host.show()
+                    self.app.processEvents()
+                    self.assertIsNone(advisor.panel)
+                    self.assertIn("1920×1080", home.connection.text())
+                    self.assertIn("2,629", home.waterline.text())
+                    self.assertIn("速度套 · 头盔", home.gaps.text())
+                    self.assertIn("待核查 4 件", home.queue_note.text())
+                    tile = home._tiles["FireAdventUpperOneRun"]
+                    self.assertEqual(tile.status.text(), "运行中")
+                    self.assertEqual(tile.caption.text(), "地狱 · 2 场")
+                    tile.click()
+                    host.show_task.assert_called_once_with(task)
+                    with patch.object(advisor, "open_view") as open_view:
+                        home.queue_button.click()
+                        self.assertIs(host.pages.currentWidget(), advisor)
+                        open_view.assert_called_once_with(1, None)
+                    host.switch_to(home)
+                    home.toast_switch.click()
+                    self.assertFalse(advisor.preferences().single_gear_toast)
+                    home.hud_switch.click()
+                    self.assertTrue(advisor.hud_enabled())
+                    self.assertIsNone(advisor.panel)
+                finally:
+                    home.dispose()
+                    advisor.dispose()
+                    host.close()
+
+    def test_toast_formats_roi_and_validation_and_restarts_its_timeout(self):
+        gear = {"enhance": 0}
+        evaluation = {"valid": True, "fribbels_gs": 29., "roi_decision": {
+            "code": "SPEED_CHECK", "headline": "强化到 +3", "reason": "到 8 速可续，否则停。", "next_stage": 3, "roi": 2.83,
+        }}
+        self.assertEqual(single_gear_toast_copy(gear, evaluation),
+                         ("试到 +3 测速", "到 8 速可续，否则停。", "GS 29.0 · ROI 2.83", "speed"))
+        error = {"valid": False, "errors": ["强化等级待确认"]}
+        self.assertEqual(single_gear_toast_copy(gear, error),
+                         ("请校对装备", "强化等级待确认", "校验异常", "warning"))
+        rect = {"left": 0, "top": 0, "width": 1280, "height": 720}
+        toast = SingleGearToastOverlay(duration_ms=180, fade_ms=15)
+        try:
+            self.assertTrue(toast.windowFlags() & Qt.WindowType.WindowTransparentForInput)
+            self.assertTrue(toast.windowFlags() & Qt.WindowType.WindowDoesNotAcceptFocus)
+            toast.present(rect, gear, evaluation)
+            handle = int(toast.winId())
+            process_for(100)
+            toast.present(rect, gear, error)
+            self.assertEqual(int(toast.winId()), handle)
+            self.assertEqual(toast.badge.text(), "请校对装备")
+            process_for(100)
+            self.assertTrue(toast.isVisible())
+            process_for(170)
+            self.assertFalse(toast.isVisible())
+        finally:
+            toast.close()
+            toast.deleteLater()
+
+    def test_light_dark_theme_resolves_and_semantic_badges_have_contrast(self):
+        def luminance(color):
+            rgb = (QColor(color).redF(), QColor(color).greenF(), QColor(color).blueF())
+            linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in rgb]
+            return sum(value * weight for value, weight in zip(linear, (.2126, .7152, .0722)))
+
+        host_theme = ThemeManager()
+        theme = AdvisorTheme(host_theme)
+        surfaces = []
+        for mode in (Theme.LIGHT, Theme.DARK):
+            host_theme.set_theme(mode)
+            theme.refresh()
+            surfaces.append(theme.tokens["card"])
+            self.assertNotRegex(theme.render(MODERN_QSS), re.compile(r"%[a-z_]+%"))
+            for tone in SEMANTIC_TONES:
+                contrast = sorted(luminance(theme.tokens[f"badge_{tone}_{kind}"]) for kind in ("text", "bg"))
+                self.assertGreaterEqual((contrast[1] + .05) / (contrast[0] + .05), 4.5)
+        self.assertNotEqual(*surfaces)

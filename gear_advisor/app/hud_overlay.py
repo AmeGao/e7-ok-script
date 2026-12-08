@@ -11,15 +11,16 @@ import sys
 import time
 from typing import Callable, Dict, List, Optional
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPoint, QPropertyAnimation, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor, QFont, QGuiApplication, QPainter, QPen, QRegion
-from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QGraphicsOpacityEffect, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from src.schema import VALID_SETS
 from .build_labels import build_labels
 from .config import DETAIL_HOTKEY, display_hotkey
-from .advice import advice_copy, advice_detail_html, advice_headline_html
+from .advice import advice_copy, advice_detail_html, advice_headline_html, decision_badge
 from .theme import AdvisorTheme
+from .ui_kit import StatusBadge, text_label
 
 SLOT_CN = {
     "Weapon": "武器", "Helmet": "头盔", "Armor": "铠甲",
@@ -70,31 +71,134 @@ def _apply_win32_click_through(widget: QWidget) -> None:
         pass
 
 
-class GameCardHoverPopup(QFrame):
-    """Interactive floating detail card shown beside the hovered gear card on the game screen.
+OVERLAY_FLAGS = (Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
+                 | Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus)
 
-    Its button opens this gear's expanded detail card in the main window.
-    """
-    openDetailRequested = Signal(int)
+
+def physical_game_rect(rect):
+    for screen in QGuiApplication.screens():
+        geo = screen.geometry()
+        ratio = screen.devicePixelRatio()
+        physical = QRect(geo.topLeft(), geo.size() * ratio)
+        if physical.contains(rect["left"] + 10, rect["top"] + 10):
+            return QRect(geo.left() + round((rect["left"] - geo.left()) / ratio),
+                         geo.top() + round((rect["top"] - geo.top()) / ratio),
+                         round(rect["width"] / ratio), round(rect["height"] / ratio))
+    return QRect(rect["left"], rect["top"], rect["width"], rect["height"])
+
+
+def single_gear_toast_copy(gear, evaluation):
+    if not evaluation.get("valid"):
+        errors = evaluation.get("errors") or ()
+        return "请校对装备", errors[0] if errors else "打开评估页核对识别到的词条。", "校验异常", "warning"
+    decision = evaluation.get("roi_decision")
+    headline, reason = advice_copy(gear, evaluation)
+    label, tone = decision_badge(decision) if decision else (headline, "push" if headline.startswith("强化") else "neutral")
+    score = evaluation.get("fribbels_gs")
+    metric = f"GS {score:.1f}" if score is not None else ""
+    if decision:
+        metric += f" · ROI {decision['roi']:.2f}"
+    return label, reason or "本档按当前建议处理。", metric, tone
+
+
+class SingleGearToastOverlay(QWidget):
+    """A short-lived read-only decision; a new result updates the existing HWND."""
+
+    def __init__(self, follow_rect=None, *, duration_ms=6000, fade_ms=160):
+        super().__init__(None, OVERLAY_FLAGS)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._follow_rect = follow_rect
+        self._duration_ms = duration_ms
+        theme = AdvisorTheme()
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        surface = QFrame()
+        surface.setObjectName("singleGearToast")
+        surface.setStyleSheet("QFrame#singleGearToast { background: rgba(23, 30, 47, 236); "
+                              "border: 1px solid #56637d; border-radius: 14px; }")
+        row = QHBoxLayout(surface)
+        row.setContentsMargins(13, 9, 13, 9)
+        row.setSpacing(12)
+        self.badge = StatusBadge(theme)
+        self.reason = text_label(theme, size=14, wrap=True)
+        self.reason.setMinimumWidth(40)
+        self.metrics = text_label(theme, size=12, tone="text_secondary")
+        row.addWidget(self.badge)
+        row.addWidget(self.reason, 1)
+        row.addWidget(self.metrics)
+        outer.addWidget(surface)
+        self.opacity = QGraphicsOpacityEffect(surface, opacity=1.)
+        surface.setGraphicsEffect(self.opacity)
+        self._fade = QPropertyAnimation(self.opacity, b"opacity", self)
+        self._fade.setDuration(fade_ms)
+        self._fade.setEndValue(0.)
+        self._fade.finished.connect(self.hide)
+        self._expiry = QTimer(self, singleShot=True)
+        self._expiry.timeout.connect(self._expire)
+        self._follow = QTimer(self, interval=160)
+        self._follow.timeout.connect(self._reposition)
+
+    def present(self, rect, gear, evaluation):
+        label, reason, metrics, tone = single_gear_toast_copy(gear, evaluation)
+        self.badge.set_badge(label, tone)
+        self.reason.setText(reason)
+        self.metrics.setText(metrics)
+        self._fade.stop()
+        self.opacity.setOpacity(1.)
+        self._place(rect)
+        if not self.isVisible():
+            self.show()
+        self._expiry.start(self._duration_ms)
+        if self._follow_rect:
+            self._follow.start()
+
+    def _place(self, rect):
+        game = physical_game_rect(rect)
+        width = min(810, max(370, game.width() - 42))
+        width = min(width, game.width())
+        height = max(47, self.layout().heightForWidth(width))
+        self.setGeometry(game.center().x() - width // 2, game.top() + max(42, round(.13 * game.height())),
+                         width, height)
+
+    def _reposition(self):
+        rect = self._follow_rect()
+        if rect:
+            self._place(rect)
+        else:
+            self.hide()
+
+    def _expire(self):
+        self._fade.setStartValue(1.)
+        self._fade.start()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        _apply_win32_click_through(self)
+
+    def hideEvent(self, event):
+        self._follow.stop()
+        self._expiry.stop()
+        self._fade.stop()
+        super().hideEvent(event)
+
+
+class GameCardHoverPopup(QFrame):
+    """A read-only floating detail; the existing detail hotkey opens the full card."""
 
     def __init__(self, detail_hotkey: str = DETAIL_HOTKEY, parent: Optional[QWidget] = None):
         super().__init__(
             parent,
-            Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
+            OVERLAY_FLAGS,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self._current_idx: Optional[int] = None
         self._detail_hotkey = detail_hotkey
         self.theme = AdvisorTheme()
 
         self.setStyleSheet(
             "QFrame { background: #121824; border: 1.5px solid #3b82f6; border-radius: 12px; }"
             "QLabel { background: transparent; border: none; color: #e2e8f0; }"
-            "QPushButton#openDetailBtn { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #2563eb,stop:1 #4f46e5);"
-            "  border: none; border-radius: 7px; color: #ffffff; font-weight: 600; padding: 6px 10px; font-size: 12px; }"
-            "QPushButton#openDetailBtn:hover { background: qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #3b82f6,stop:1 #6366f1); }"
         )
         self.setMinimumWidth(360)
         self.setMaximumWidth(400)
@@ -106,27 +210,22 @@ class GameCardHoverPopup(QFrame):
         self.lbl.setWordWrap(True)
         lay.addWidget(self.lbl)
 
-        self.btn_open = QPushButton(f"↗ 在主窗口查看完整详情与微调 ({display_hotkey(detail_hotkey)})")
-        self.btn_open.setObjectName("openDetailBtn")
-        self.btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_open.clicked.connect(self._on_open_clicked)
-        lay.addWidget(self.btn_open)
+        self.hotkey_hint = text_label(self.theme, tone="text_secondary")
+        lay.addWidget(self.hotkey_hint)
+        self.set_detail_hotkey(detail_hotkey)
 
     def set_detail_hotkey(self, hk: str):
         self._detail_hotkey = hk
-        self.btn_open.setText(f"↗ 在主窗口查看完整详情与微调 ({display_hotkey(hk)})")
+        self.hotkey_hint.setText(f"{display_hotkey(hk)}  在主窗口查看完整详情")
 
-    def _on_open_clicked(self):
-        if self._current_idx is not None:
-            idx = self._current_idx
-            self.hide()
-            self.openDetailRequested.emit(idx)
+    def showEvent(self, event):
+        super().showEvent(event)
+        _apply_win32_click_through(self)
 
     def show_for_card(self, item: Dict, card_global_rect: QRect):
         gear = item.get("gear") or {}
         res = item.get("eval") or {}
         idx = item.get("index", 0)
-        self._current_idx = idx
         gp = item.get("grid_pos")
         pos_str = f"{gp['row']}行{gp['col']}列" if gp else f"#{idx}"
 
@@ -249,10 +348,7 @@ class GameHudOverlay(QWidget):
     def __init__(self, exclude_rect_fn: Optional[Callable[[], Optional[QRect]]] = None, detail_hotkey: str = DETAIL_HOTKEY):
         super().__init__(
             None,
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowTransparentForInput,
+            OVERLAY_FLAGS,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -267,7 +363,6 @@ class GameHudOverlay(QWidget):
         self._enabled = False
         self._recognizing = False
         self._hover_popup = GameCardHoverPopup(detail_hotkey=detail_hotkey, parent=self)
-        self._hover_popup.openDetailRequested.connect(self.openDetailRequested.emit)
         self._close_button = QPushButton("关闭蒙层", self)
         self._close_button.setWindowFlags(
             Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -295,23 +390,7 @@ class GameHudOverlay(QWidget):
         self._poll_timer.timeout.connect(self._poll_cursor_hover)
 
     def _set_physical_geometry(self, rect: Dict[str, int]):
-        screens = QGuiApplication.screens()
-        dpr = QGuiApplication.primaryScreen().devicePixelRatio() if QGuiApplication.primaryScreen() else 1.0
-        for sc in screens:
-            g = sc.geometry()
-            sdpr = sc.devicePixelRatio()
-            px_l = g.left() * sdpr
-            px_t = g.top() * sdpr
-            px_r = px_l + g.width() * sdpr
-            px_b = px_t + g.height() * sdpr
-            if px_l <= rect["left"] + 10 <= px_r and px_t <= rect["top"] + 10 <= px_b:
-                dpr = sdpr
-                break
-        lx = int(round(rect["left"] / dpr))
-        ly = int(round(rect["top"] / dpr))
-        lw = int(round(rect["width"] / dpr))
-        lh = int(round(rect["height"] / dpr))
-        self.setGeometry(lx, ly, max(100, lw), max(100, lh))
+        self.setGeometry(physical_game_rect(rect))
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -435,11 +514,6 @@ class GameHudOverlay(QWidget):
             return
         pos = QCursor.pos()
 
-        # Keep popup open while user slides mouse onto the popup itself to click the "View Details" button!
-        if self._hover_popup.isVisible() and self._hover_popup.geometry().adjusted(-8, -8, 8, 8).contains(pos):
-            self._hover_leave_ts = 0.0
-            return
-
         # Don't pop up game hover card if cursor is currently over the main list overlay window
         if self._exclude_rect_fn:
             ex = self._exclude_rect_fn()
@@ -484,7 +558,7 @@ class GameHudOverlay(QWidget):
                 if self._close_button.isVisible() and self._close_button.geometry().intersects(self._hover_popup.geometry()):
                     self._close_button.raise_()
         else:
-            # 220ms grace period so crossing the tiny gap from card to popup button never closes prematurely
+            # Brief hysteresis prevents the popup from flashing between nearby cards.
             if self._cursor_hover_idx is not None:
                 now = time.monotonic()
                 if self._hover_leave_ts == 0.0:
